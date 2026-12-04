@@ -30,6 +30,10 @@ internal fun readingPosition(model: TuturiumModel, book: Book, index: Int, offse
 
 internal fun Playback.hasPosition(book: Book): Boolean = bookId == book.id && total > 0
 
+internal fun Book.isReadComplete(playback: Playback): Boolean =
+    count > 0 && if (playback.hasPosition(this)) playback.completed else position >= count
+
+
 internal fun Playback.readingSpeed(book: Book, preferred: Float): Float =
     if (hasPosition(book) && !completed) effectiveSpeed else preferred
 
@@ -48,6 +52,7 @@ internal fun narrationMillisPerWord(model: TuturiumModel, speed: Float,
 
 @Composable
 internal fun libraryReadingLabel(model: TuturiumModel, book: Book, playback: Playback): String {
+    if (book.isReadComplete(playback)) return "100% · Selesai · ${book.format}"
     val active = playback.hasPosition(book)
     val index = if (active) (if (playback.completed) book.count else playback.index) else book.position
     val offset = if (active) playback.offset else book.wordOffset

@@ -37,6 +37,7 @@ import java.util.Locale
 private val Panel = Color(0xFF202020)
 private val Blue = Color(0xFF5360FA)
 private val Secondary = Color(0xFF9D9D9D)
+private val CompleteGreen = Color(0xFF72D99C)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -447,6 +448,12 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
                     if (BookActions.later(context, book.id)) "Hapus dari Baca nanti" else "Baca nanti") {
                     BookActions.toggleLater(context, book.id); revision++; activeFile = null
                 }
+                if (!book.isReadComplete(playback)) {
+                    SheetAction(Icons.Rounded.CheckCircle, "Tandai selesai", iconTint = CompleteGreen) {
+                        model.markBookComplete(book)
+                        activeFile = null
+                    }
+                }
                 HorizontalDivider(color = Color.DarkGray)
                 SheetAction(Icons.Rounded.PlaylistPlay, "Mainkan Berikutnya") {
                     BookActions.enqueue(context, book.id, true)
@@ -610,9 +617,7 @@ private fun LazyListScope.bookRows(
             Column(Modifier.weight(1f)) {
                 PinnedBookTitle(book, 1, book.id in pinnedBooks)
                 Spacer(Modifier.height(7.dp))
-                Text(libraryReadingLabel(model, book, playback), color = Secondary,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                BookProgressLabel(model, book, playback)
             }
             if (model.savingBookId == book.id) {
                 CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp,
@@ -636,8 +641,7 @@ private fun LazyListScope.bookRows(
                             Modifier.size(if (cols == 2) 105.dp else 82.dp,
                                 if (cols == 2) 122.dp else 98.dp))
                         PinnedBookTitle(book, 2, book.id in pinnedBooks)
-                        Text(libraryReadingLabel(model, book, playback),
-                            color = Secondary, style = MaterialTheme.typography.labelSmall)
+                        BookProgressLabel(model, book, playback, compact = true)
                         if (model.savingBookId == book.id) {
                             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Blue)
                         } else if (selecting) Checkbox(checked = book.id in selected, onCheckedChange = { onClick(book) })
@@ -649,6 +653,17 @@ private fun LazyListScope.bookRows(
                 repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
+    }
+}
+
+@Composable
+private fun BookProgressLabel(model: TuturiumModel, book: Book, playback: Playback, compact: Boolean = false) {
+    val completed = book.isReadComplete(playback)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (completed) Icon(Icons.Rounded.CheckCircle, null, Modifier.size(14.dp), tint = CompleteGreen)
+        Text(libraryReadingLabel(model, book, playback), color = if (completed) CompleteGreen else Secondary,
+            style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -682,11 +697,11 @@ internal fun FileArtwork(format: String, modifier: Modifier) {
 
 @Composable
 private fun SheetAction(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String,
-    danger: Boolean = false, onClick: () -> Unit) {
+    danger: Boolean = false, iconTint: Color? = null, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 55.dp).clickable(onClick = onClick)
         .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, modifier = Modifier.size(25.dp),
-            tint = if (danger) Color(0xFFFF5757) else Color.White)
+            tint = iconTint ?: if (danger) Color(0xFFFF5757) else Color.White)
         Spacer(Modifier.width(17.dp))
         Text(title, style = MaterialTheme.typography.bodyLarge,
             color = if (danger) Color(0xFFFF5757) else Color.White,

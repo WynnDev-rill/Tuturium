@@ -598,6 +598,41 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun markBookComplete(book: Book) {
+        if (savingBookId != null) return
+        savingBookId = book.id
+        viewModelScope.launch {
+            try {
+                safe("Dokumen belum berhasil ditandai selesai") {
+                    if (ReadingService.state.value.bookId == book.id) {
+                        check(ReadingService.command(app, ReadingService.STOP, book = book.id)) {
+                            "Pemutar tidak dapat dihentikan."
+                        }
+                        check(kotlinx.coroutines.withTimeoutOrNull(5000L) {
+                            ReadingService.state.first { it.bookId != book.id }
+                        } != null) { "Pemutar masih menyimpan posisi. Coba lagi." }
+                    }
+                    // STOP queues the last audio checkpoint. Serialize after it so it cannot reset 100%.
+                    val saved = withContext(databaseWrites) {
+                        val current = library.book(book.id) ?: error("Dokumen sudah dihapus.")
+                        library.position(book.id, current.count)
+                        library.books()
+                    }
+                    refreshJob?.cancel()
+                    books = saved
+                    if (reader?.id == book.id) {
+                        reader = saved.firstOrNull { it.id == book.id }
+                        position = book.count
+                        positionOffset = 0
+                    }
+                    status = "Dokumen ditandai selesai."
+                }
+            } finally {
+                savingBookId = null
+            }
+        }
+    }
+
     fun remove(book: Book) = viewModelScope.launch {
         safe("Dokumen gagal dihapus") {
             if (ReadingService.state.value.bookId == book.id) ReadingService.command(app, ReadingService.STOP)

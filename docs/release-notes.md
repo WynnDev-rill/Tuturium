@@ -1,5 +1,6 @@
 ## Tuturium 1.3.27
 
+- Tandai buku selesai dari menu tiga titik atau dengan menahan dokumen. Progres menjadi 100% dan centang hijau tampil di pustaka, tanpa menghapus markah.
 - Dokumen DOCX, termasuk yang sudah diimpor, sekarang punya pilihan PDF dan Teks. Halaman PDF dibuat offline ketika pertama kali dibuka.
 - Pratinjau memakai tata letak baca Tuturium dari teks yang sudah tersimpan, bukan salinan persis tata letak Microsoft Word. Progres, markah, dan narasi tetap memakai entri buku yang sama.
 
