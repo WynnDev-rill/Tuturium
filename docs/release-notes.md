@@ -1,3 +1,8 @@
+## Tuturium 1.3.27
+
+- Dokumen DOCX, termasuk yang sudah diimpor, sekarang punya pilihan PDF dan Teks. Halaman PDF dibuat offline ketika pertama kali dibuka.
+- Pratinjau memakai tata letak baca Tuturium dari teks yang sudah tersimpan, bukan salinan persis tata letak Microsoft Word. Progres, markah, dan narasi tetap memakai entri buku yang sama.
+
 ## Tuturium 1.3.26
 
 - Mode PDF menampilkan nomor halaman di kanan atas. Indikator menampilkan jumlah halaman saat layar disentuh atau digulir.

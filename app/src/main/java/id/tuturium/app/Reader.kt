@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
@@ -114,10 +115,28 @@ fun Reader(model: TuturiumModel, book: Book, document: ReadingDocument, visible:
 private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDocument, playback: Playback,
     visible: Boolean, showSettings: () -> Unit) {
     val context = LocalContext.current
-    val pdfSource = remember(book.id) {
+    val originalPdf = remember(book.id) {
         if (book.format == "PDF") Library.get(context).originalPdf(book.id) else null
     }
-    var showPdf by rememberSaveable(book.id) { mutableStateOf(pdfSource != null) }
+    val canPreviewDocx = book.format == "DOCX"
+    var showPdf by rememberSaveable(book.id) { mutableStateOf(originalPdf != null) }
+    var docxPreview by remember(book.id, document) { mutableStateOf<DocxPagePreview?>(null) }
+    var previewError by remember(book.id) { mutableStateOf(false) }
+    LaunchedEffect(showPdf, book.id, document) {
+        if (showPdf && canPreviewDocx && docxPreview == null) {
+            previewError = false
+            try {
+                docxPreview = DocxPagePreviews.open(context, book, document)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                previewError = true
+                showPdf = false
+            }
+        }
+    }
+    val pdfSource = originalPdf ?: docxPreview?.file
+    val hasPdfTab = originalPdf != null || canPreviewDocx
     var visiblePdfPage by remember(book.id) { mutableIntStateOf(0) }
     val active = playback.bookId == book.id && playback.total > 0
     val readingIndex = if (active) {
@@ -128,7 +147,7 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
     val timePosition = readingPosition(model, book, readingIndex,
         if (active) playback.offset else model.positionOffset, document)
     val layout = document.readerLayout
-    val pdfPasses = layout.firstPassByPdfPage
+    val pdfPasses = docxPreview?.firstPassByPage ?: layout.firstPassByPdfPage
     val pdfWords = layout.pdfWords
     val isPlaying = active && playback.playing
     val isLoading = playback.bookId == book.id && playback.loading
@@ -219,7 +238,7 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
     }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = if (pdfSource == null) 17.dp else 8.dp),
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = if (!hasPdfTab) 17.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = model::closeReader, enabled = !model.savingReader) {
                 if (model.savingReader) CircularProgressIndicator(Modifier.size(23.dp), strokeWidth = 2.dp)
@@ -241,7 +260,7 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
         Column(Modifier.fillMaxSize()) {
         if (showPdf && pdfSource != null) {
             Box(Modifier.weight(1f)) {
-                OriginalPdfPages(pdfSource, document.pdfPageForPass(current), model.follow,
+                OriginalPdfPages(pdfSource, docxPreview?.pageForPass(current) ?: document.pdfPageForPass(current), model.follow,
                     reading = isPlaying || isLoading, hasReadingPosition = active || book.position > 0 || book.wordOffset > 0 || current > 0, firstPassByPage = pdfPasses,
                     passesByPage = pdfWords, currentPass = current,
                     spokenRange = if (active) playback.range else if (current == book.position)
@@ -250,6 +269,13 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                     highlightColor = readerCursorColor(model.readerHighlight, MaterialTheme.colorScheme.primary),
                     onReadWord = { model.playFromWord(book, it) },
                     onVisiblePage = { visiblePdfPage = it })
+            }
+        } else if (showPdf && canPreviewDocx) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    CircularProgressIndicator()
+                    Text("Menyiapkan halaman PDF…")
+                }
             }
         } else {
         val scheme = MaterialTheme.colorScheme
@@ -260,7 +286,7 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
         val ink = if (!warm) scheme.onBackground else if (dark) Color(0xFFF7E6D4) else Color(0xFF382719)
         LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth()
             .background(paper),
-            contentPadding = PaddingValues(start = if (focusMode) 38.dp else 24.dp, end = if (focusMode) 38.dp else 24.dp, top = if (pdfSource != null) 32.dp else 17.dp, bottom = 17.dp),
+            contentPadding = PaddingValues(start = if (focusMode) 38.dp else 24.dp, end = if (focusMode) 38.dp else 24.dp, top = if (hasPdfTab) 32.dp else 17.dp, bottom = 17.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp)) {
             itemsIndexed(rows) { rowIndex, row ->
                 if (row.heading != null) {
@@ -425,7 +451,7 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
             } else {
                 spokenText.trimStart().substringBefore(' ').take(28)
             }
-            Row(Modifier.align(Alignment.TopCenter).padding(top = if (pdfSource != null) 38.dp else 4.dp),
+            Row(Modifier.align(Alignment.TopCenter).padding(top = if (hasPdfTab) 38.dp else 4.dp),
                 horizontalArrangement = Arrangement.Center) {
                 Surface(onClick = {
                     showPdf = false
@@ -450,7 +476,13 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                 }
             }
         }
-        if (pdfSource != null) {
+        if (previewError) {
+            Surface(Modifier.align(Alignment.TopCenter).padding(top = 37.dp, start = 16.dp, end = 16.dp),
+                shape = RoundedCornerShape(12.dp)) {
+                Text("PDF tidak dapat dibuat. Mode Teks tetap tersedia.", Modifier.padding(8.dp))
+            }
+        }
+        if (hasPdfTab) {
             val colors = MaterialTheme.colorScheme
             Surface(Modifier.align(Alignment.TopCenter).padding(top = 3.dp),
                 shape = RoundedCornerShape(16.dp), color = colors.surface.copy(alpha = 0.94f),
@@ -460,6 +492,7 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                         val selected = showPdf == pdf
                         Box(Modifier.size(width = 38.dp, height = 28.dp)
                             .selectable(selected, role = Role.Tab) {
+                                previewError = false
                                 showPdf = pdf
                                 if (!pdf) { manualBrowsing = false; jump = current }
                             }, contentAlignment = Alignment.Center) {
@@ -502,13 +535,13 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                     } })
             }
         }
-        "menu" -> ReaderMenuSheet(model, book, current, marked, allowPdfMargins = showPdf && pdfSource != null,
+        "menu" -> ReaderMenuSheet(model, book, current, marked, allowPdfMargins = showPdf && originalPdf != null,
             dismiss = { panel = null }, navigate = {
                 if (it == "search") showPdf = false
                 panel = it
             })
-        "pdfMargins" -> if (showPdf && pdfSource != null) {
-            PdfMarginSheet(pdfSource, visiblePdfPage, model.pdfMargins(book), dismiss = { panel = null }) {
+        "pdfMargins" -> if (showPdf && originalPdf != null) {
+            PdfMarginSheet(originalPdf, visiblePdfPage, model.pdfMargins(book), dismiss = { panel = null }) {
                 model.savePdfMargins(book, it)
                 panel = null
             }
