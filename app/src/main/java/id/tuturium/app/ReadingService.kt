@@ -294,7 +294,10 @@ class ReadingService : Service() {
                 }
             }
             PAUSE -> pause()
-            STOP -> finish()
+            STOP -> {
+                val target = intent.getStringExtra("book")
+                if (target == null || target == current.bookId) finish()
+            }
             NEXT -> seek(current.index + 1)
             PREVIOUS -> seek(current.index - 1)
             SEEK -> seek(intent.getIntExtra("index", 0), offset = intent.getIntExtra("offset", 0).coerceAtLeast(0))

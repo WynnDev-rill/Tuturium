@@ -40,6 +40,34 @@ class LibraryV2FlowTest {
         }
     }
 
+    @Test fun markDocumentCompleteFromLibraryPersistsAndKeepsTheBookmark() {
+        val library = Library.get(compose.activity)
+        val title = "Bacaan ditandai selesai"
+        val book = library.add(title, "TXT",
+            ReadingDocument(listOf(Section("Bab", "Kalimat pertama. Kalimat kedua. Kalimat terakhir."))))
+        try {
+            library.position(book.id, 1, 4)
+            library.toggleBookmark(book.id, 1, "Kalimat kedua.")
+            compose.onNodeWithText("Perpustakaan").performClick()
+            compose.waitUntil(15_000) {
+                compose.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription("Opsi $title").performClick()
+            compose.onNodeWithText("Tandai selesai").performScrollTo().performClick()
+            compose.waitUntil(15_000) {
+                compose.onAllNodesWithText("100% · Selesai · TXT").fetchSemanticsNodes().size == 1
+            }
+            org.junit.Assert.assertEquals(book.count, library.book(book.id)?.position)
+            org.junit.Assert.assertEquals(0, library.book(book.id)?.wordOffset)
+            org.junit.Assert.assertEquals(listOf(Bookmark(1, "Kalimat kedua.")), library.bookmarks(book.id))
+            compose.onNodeWithText(title).performTouchInput { longClick() }
+            compose.onNodeWithText("Tandai selesai").assertDoesNotExist()
+        } finally {
+            library.delete(book.id)
+            library.deletePermanently(book.id)
+        }
+    }
+
     @Test fun menuChangesLayoutAndSearchKeepsLibraryVisible() {
         compose.onNodeWithText("Perpustakaan").performClick()
         compose.onNodeWithContentDescription("Opsi perpustakaan").performClick()

@@ -58,6 +58,37 @@ class DocumentImportTest {
         }
     }
 
+    @Test fun docxPreviewPaginatesWithoutReplacingTextProgressOrBookmarks() = runBlocking {
+        checkImport("Buku.docx", { file ->
+            val paragraphs = (1..100).joinToString("") {
+                "<w:p><w:r><w:t>Paragraf $it berisi teks buku yang akan dibaca.</w:t></w:r></w:p>"
+            }
+            zip(file, mapOf("word/document.xml" to
+                "<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'>" +
+                "<w:body>$paragraphs</w:body></w:document>"))
+        }) { book, doc ->
+            val position = doc.passes.lastIndex
+            library.position(book.id, position, 3)
+            library.toggleBookmark(book.id, position, "Akhir buku")
+            val preview = DocxPagePreviews.open(context, book, doc)
+            val pageCount = android.os.ParcelFileDescriptor.open(
+                preview.file, android.os.ParcelFileDescriptor.MODE_READ_ONLY
+            ).use { descriptor ->
+                android.graphics.pdf.PdfRenderer(descriptor.dup()).use { it.pageCount }
+            }
+            assertTrue(pageCount > 1)
+            assertEquals(pageCount, preview.firstPassByPage.size)
+            assertEquals(0, preview.pageForPass(0))
+            assertEquals(pageCount - 1, preview.pageForPass(position))
+            assertEquals(preview, DocxPagePreviews.open(context, book, doc))
+            assertNull(library.originalPdf(book.id))
+            assertEquals(doc.passes, library.document(book.id).passes)
+            assertEquals(position, library.book(book.id)?.position)
+            assertEquals(3, library.book(book.id)?.wordOffset)
+            assertEquals(position, library.bookmarks(book.id).single().index)
+        }
+    }
+
     @Test fun epubFollowsSpineAndDecodesEscapedEntryPath() = runBlocking {
         checkImport("Buku.epub", { file ->
             zip(file, linkedMapOf(
