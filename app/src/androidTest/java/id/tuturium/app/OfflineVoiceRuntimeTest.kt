@@ -19,6 +19,10 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class OfflineVoiceRuntimeTest {
+    private fun expectedWordCues(text: String): List<IntRange> =
+        Regex("""[\p{L}\p{N}\p{M}]+(?:[-'’][\p{L}\p{N}\p{M}]+)*""")
+            .findAll(text).map { it.range }.toList()
+
     @Test(timeout = 900000L)
     fun everyDownloadableIndonesianVoiceProducesNonemptyWav() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -93,7 +97,7 @@ class OfflineVoiceRuntimeTest {
                         synthesisMs += android.os.SystemClock.elapsedRealtime() - start
                         sourceMs += generated.durationMs
                         assertFalse("Fresh synthesis pass $index", generated.cacheHit)
-                        assertEquals(synthesisRanges(phrase), generated.cues.map { it.range })
+                        assertEquals(expectedWordCues(phrase), generated.cues.map { it.range })
                         assertTrue(wav.length() > 44L)
                     }
                     android.util.Log.i("TuturiumVoiceBenchmark",
@@ -120,7 +124,7 @@ class OfflineVoiceRuntimeTest {
                         onError = { done.completeExceptionally(it) })
                     withTimeout(95_000L) { done.await() }
                     assertEquals(passes.indices.toList(), completed)
-                    assertEquals(passes.associate { it.index to synthesisRanges(it.speech.text).last() }, ranges)
+                    assertEquals(passes.associate { it.index to expectedWordCues(it.speech.text).last() }, ranges)
                     android.util.Log.i("TuturiumVoiceBenchmark", "mobile_graph=true speed=4 emulator_stalls=$stalls")
                 } finally {
                     player.stop()
@@ -170,7 +174,7 @@ class OfflineVoiceRuntimeTest {
                 assertTrue("Played narration must report the full clip duration at ${rate}x",
                     clipDurations.size == passages.size && clipDurations.all { it > 0L })
                 assertEquals("Every passage reached its last cue at ${rate}x",
-                    passages.associate { it.index to synthesisRanges(it.speech.text).last() }, lastCue)
+                    passages.associate { it.index to expectedWordCues(it.speech.text).last() }, lastCue)
                 assertEquals("Visible rebuffering at ${rate}x", 0, interruptions)
             } finally {
                 engine.stop()
