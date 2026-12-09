@@ -51,6 +51,8 @@ internal class Translation private constructor(private val context: Context) {
     private val workingMutable = MutableStateFlow<TranslationRequest?>(null)
     val working = workingMutable.asStateFlow()
 
+    fun generatedTokens(): Int? = if (nativeActive) runCatching { NativeTranslation.generatedTokens() }.getOrNull() else null
+
     val languages: Map<String, String> by lazy {
         context.assets.open("translation/languages.tsv").bufferedReader().useLines { lines ->
             lines.associate { line -> line.substringBefore('\t') to line.substringAfter('\t') }
