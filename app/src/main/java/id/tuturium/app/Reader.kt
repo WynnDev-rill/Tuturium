@@ -171,6 +171,7 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
     val marked = model.bookmarks.any { it.index == current }
     val translator = remember(context) { Translation.get(context) }
     val translationRevision by translator.changes.collectAsStateWithLifecycle()
+    val workingTranslation by translator.working.collectAsStateWithLifecycle()
     val translationModel by translator.model.state.collectAsStateWithLifecycle()
     val translationSettings = remember(book.id, translationRevision) { translator.read(book.id) }
     val translationEnabled = translationSettings.enabled
@@ -335,12 +336,15 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                 Icon(if (darkPage) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
                     if (darkPage) "Ganti ke tema ebook terang" else "Ganti ke tema ebook gelap")
             }
-            if (translationEnabled && showPdf) IconButton(onClick = { panel = "translationStatus" },
-                modifier = Modifier.testTag("reader-translation-status")) {
-                when {
-                    translationError != null -> Icon(Icons.Rounded.ErrorOutline, "Terjemahan: lihat masalah")
-                    else -> Icon(Icons.Rounded.Translate, "Buka detail terjemahan")
-                }
+            IconToggleButton(checked = translationEnabled,
+                onCheckedChange = { changeTranslation(translationSettings.copy(enabled = it)) },
+                modifier = Modifier.testTag("reader-translation-toggle"),
+                colors = IconButtonDefaults.iconToggleButtonColors(
+                    checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                )) {
+                Icon(Icons.Rounded.Translate,
+                    if (translationEnabled) "Nonaktifkan terjemahan" else "Aktifkan terjemahan")
             }
             IconButton(onClick = { panel = "menu" }) {
                 Icon(Icons.Rounded.MoreHoriz, "Opsi pembaca", Modifier.size(27.dp))
@@ -620,14 +624,20 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                 }
             }
         }
-        if (translationEnabled && visible && !searchOpen && translationError == null &&
+        if (translationEnabled && visible && !searchOpen &&
             (!showPdf || visiblePdfPage < 0 || visiblePdfPage == page)) {
             key(translationRequest, translationModel.digest, translationRevision) {
                 val snapshot = translatedPage
+                val percent = snapshot?.let {
+                    if (it.complete) 100 else if (it.blocks.isEmpty()) 0
+                    else translationProgressPercent(it.blocks.size, it.order.size, false)
+                }
                 TranslationProgressBadge(
-                    translationProgressPercent(snapshot?.blocks?.size ?: 0,
-                        snapshot?.order?.size ?: 0, snapshot?.complete == true),
-                    Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 9.dp)
+                    percent,
+                    Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 9.dp),
+                    running = translationError == null && (detectingSource || workingTranslation == translationRequest),
+                    problem = translationError != null,
+                    onClick = { panel = "translationStatus" }
                 )
             }
         }
