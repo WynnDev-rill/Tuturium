@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -34,6 +35,8 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.UploadFile
@@ -279,6 +282,8 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
     onOpenSite: (String) -> Unit, onDownload: (BookCatalogEntry) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val focus = LocalFocusManager.current
+    val listState = rememberLazyListState()
+    var selectedBook by remember { mutableStateOf<BookCatalogEntry?>(null) }
     val routes = remember { mutableStateListOf<BookCatalogSection>() }
     val path = routes.lastOrNull()
     val remoteSearch = source.supportsOnlineSearch && path == null
@@ -355,7 +360,7 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
             .distinct().sortedBy(::catalogLanguageLabel)
     }
     val formatChoices = remember(page, formatFilter) {
-        (page?.books.orEmpty().mapNotNull { it.format?.extension?.uppercase(Locale.ROOT) } +
+        (page?.books.orEmpty().flatMap { book -> book.availableFiles.map { it.format.label() } } +
             listOfNotNull(formatFilter)).distinct().sorted()
     }
     val results = remember(page, category, localQuery, path, languageFilter, formatFilter, sort) {
@@ -363,7 +368,7 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
             book.matches(localQuery, null) && (path != null ||
                 (category == null || book.categories.any { bookGenreLabel(it) == category }) &&
                 (languageFilter?.let { it in book.bookLanguages() } != false) &&
-                (formatFilter == null || book.format?.extension?.uppercase(Locale.ROOT) == formatFilter))
+                (formatFilter == null || book.availableFiles.any { it.format.label() == formatFilter }))
         }
         when (sort) {
             "Judul A–Z" -> items.sortedBy { it.title.lowercase(Locale.ROOT) }
@@ -375,6 +380,16 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
     }
     val sections = page?.sections.orEmpty()
     val next = page?.next
+    selectedBook?.let { book ->
+        BookCatalogDetail(source, book, store, onBack = { selectedBook = null },
+            onDownload = onDownload, onOpenSite = onOpenSite,
+            onTopic = { topic ->
+                selectedBook = null
+                val option = categories.firstOrNull { it.label == topic } ?: BookGenreOption(topic)
+                chooseGenre(option)
+            })
+        return
+    }
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(
             colors.primaryContainer.copy(alpha = .9f), colors.background)))
@@ -426,7 +441,8 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
                 }
             }
         }
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 88.dp),
+        LazyColumn(Modifier.weight(1f), state = listState,
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 88.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(sections, key = { "section:${it.url}" }) { item ->
                 Surface(onClick = { if (routes.none { it.url == item.url }) routes.add(item) },
@@ -435,9 +451,7 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
                 }
             }
             items(results, key = { "book:${it.key}" }) { book ->
-                BookCatalogCard(book, onDownload, onOpenSite) { detail ->
-                    if (routes.none { it.url == detail }) routes.add(BookCatalogSection(book.title, detail))
-                }
+                BookCatalogCard(book, onDownload, onOpenSite) { selectedBook = book }
             }
             item {
                 if (pending) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 16.dp))
@@ -595,52 +609,223 @@ private fun CompactCatalogSearch(value: String, placeholder: String, onValueChan
         })
 }
 
+private fun BookFileFormat.label() = extension.uppercase(Locale.ROOT)
+private fun BookCatalogEntry.metaLabels() = listOfNotNull(
+    pages?.let { "$it halaman" },
+    bookLanguages().takeIf { it.isNotEmpty() }?.joinToString(", ", transform = ::catalogLanguageLabel),
+    editionYear?.toString()
+)
+
+@Composable
+private fun CatalogCover(book: BookCatalogEntry, width: androidx.compose.ui.unit.Dp) {
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.width(width).aspectRatio(.67f).clip(RoundedCornerShape(10.dp))
+        .background(colors.secondaryContainer), contentAlignment = Alignment.Center) {
+        var imageReady by remember(book.cover) { mutableStateOf(false) }
+        if (!imageReady) Icon(Icons.Rounded.MenuBook, null, tint = colors.onSecondaryContainer)
+        if (book.cover != null) AsyncImage(book.cover, "Sampul ${book.title}",
+            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
+            onSuccess = { imageReady = true }, onError = { imageReady = false })
+    }
+}
+
 @Composable
 private fun BookCatalogCard(book: BookCatalogEntry, onDownload: (BookCatalogEntry) -> Unit,
-    onOpenSite: (String) -> Unit, onViewDetail: (String) -> Unit) {
+    onOpenSite: (String) -> Unit, onViewDetail: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = colors.surfaceContainer) {
+    Surface(onClick = onViewDetail, modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp), color = colors.surfaceContainer) {
         Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(13.dp)) {
-            Box(Modifier.width(72.dp).aspectRatio(.67f).clip(RoundedCornerShape(6.dp))
-                .background(colors.secondaryContainer), contentAlignment = Alignment.Center) {
-                var imageReady by remember(book.cover) { mutableStateOf(false) }
-                if (!imageReady) Icon(Icons.Rounded.MenuBook, null, tint = colors.onSecondaryContainer)
-                if (book.cover != null) AsyncImage(model = book.cover, contentDescription = "Sampul ${book.title}",
-                    modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
-                    onSuccess = { imageReady = true }, onError = { imageReady = false })
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                if (book.authors.isNotBlank()) Text(book.authors, style = MaterialTheme.typography.labelMedium,
-                    color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(book.title, style = MaterialTheme.typography.titleMedium, maxLines = 2,
-                    overflow = TextOverflow.Ellipsis)
-                if (book.summary.isNotBlank()) Text(book.summary, style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                val metadata = listOfNotNull(book.language?.split(",")?.joinToString(", ") { code ->
-                    Locale.forLanguageTag(code.trim()).getDisplayLanguage(Locale.forLanguageTag("id"))
-                        .ifBlank { code.trim() }
-                }, book.pages?.let { "$it halaman" })
+            CatalogCover(book, 72.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(book.title, style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val attribution = listOfNotNull(book.authors.takeIf(String::isNotBlank), book.publisher)
+                if (attribution.isNotEmpty()) Text(attribution.joinToString(" · "),
+                    style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val metadata = book.metaLabels()
                 if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "),
                     style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                val action: (() -> Unit)? = when {
-                    book.file != null -> {{ onDownload(book) }}
-                    book.detail != null -> {{ onViewDetail(book.detail) }}
-                    book.site != null -> {{ onOpenSite(book.site) }}
-                    else -> null
+                if (book.summary.isNotBlank()) Text(book.summary, style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Box(Modifier.align(Alignment.End)) {
+                    BookDownloadAction(book, onDownload, onOpenSite = onOpenSite,
+                        onViewDetail = onViewDetail, compact = true)
                 }
-                if (book.detail != null && book.site != null) TextButton(onClick = { onOpenSite(book.site) },
-                    modifier = Modifier.align(Alignment.End)) { Text("Buka di situs") }
-                if (action != null) TextButton(onClick = action, contentPadding = PaddingValues(horizontal = 6.dp),
-                    modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)) {
-                    if (book.file != null) {
-                        Icon(Icons.Rounded.Download, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BookCatalogDetail(source: BookSource, initial: BookCatalogEntry, store: BookSources,
+    onBack: () -> Unit, onDownload: (BookCatalogEntry) -> Unit, onOpenSite: (String) -> Unit,
+    onTopic: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    var detail by remember(initial.key) { mutableStateOf<BookCatalogEntry?>(null) }
+    var failed by remember(initial.key) { mutableStateOf(false) }
+    var pending by remember(initial.key) { mutableStateOf(initial.detail != null) }
+    var retry by remember(initial.key) { mutableIntStateOf(0) }
+    var actions by remember { mutableStateOf(false) }
+    var summaryExpanded by rememberSaveable(initial.key) { mutableStateOf(false) }
+    val book = detail ?: initial
+    val site = book.site ?: initial.site
+    val tags = book.categories.map(::bookGenreLabel).filter(String::isNotBlank).distinct()
+    BackHandler(onBack = onBack)
+    LaunchedEffect(initial.detail, retry) {
+        val address = initial.detail ?: return@LaunchedEffect
+        pending = true
+        failed = false
+        try {
+            val page = withContext(Dispatchers.IO) { store.load(source, address) }
+            detail = page.books.firstOrNull { it.site != null && it.site == initial.site }
+                ?: page.books.firstOrNull { it.title.equals(initial.title, ignoreCase = true) }
+                ?: page.books.singleOrNull()?.takeIf { it.availableFiles.isNotEmpty() && page.sections.isEmpty() }
+            failed = detail == null
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            failed = true
+        } finally {
+            pending = false
+        }
+    }
+    Column(Modifier.fillMaxSize().background(colors.background)) {
+        Row(Modifier.fillMaxWidth().background(colors.surfaceContainer).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali ke buku") }
+            Text("Detail buku", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            if (site != null || tags.isNotEmpty() || book.isbn != null) Box {
+                IconButton({ actions = true }) { Icon(Icons.Rounded.MoreVert, "Opsi buku") }
+                DropdownMenu(actions, onDismissRequest = { actions = false }) {
+                    if (site != null) {
+                        DropdownMenuItem(text = { Text("Buka di situs sumber") }, onClick = {
+                            actions = false; onOpenSite(site)
+                        })
+                        DropdownMenuItem(text = { Text("Bagikan tautan buku") },
+                            leadingIcon = { Icon(Icons.Rounded.Share, null) }, onClick = {
+                                actions = false
+                                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND)
+                                    .setType("text/plain").putExtra(Intent.EXTRA_TEXT, "${book.title}\n$site"),
+                                    "Bagikan buku"))
+                            })
                     }
-                    Text(when {
-                        book.file != null -> "Unduh"
-                        book.detail != null -> "Lihat buku"
-                        else -> "Buka di situs"
+                    if (book.isbn != null) DropdownMenuItem(text = { Text("Salin ISBN") }, onClick = {
+                        actions = false
+                        context.getSystemService(android.content.ClipboardManager::class.java)
+                            .setPrimaryClip(android.content.ClipData.newPlainText("ISBN", book.isbn))
                     })
+                    if (tags.isNotEmpty()) DropdownMenuItem(text = { Text("Buku dengan genre serupa") },
+                        onClick = { actions = false; onTopic(tags.first()) })
+                }
+            }
+        }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(
+                colors.primaryContainer, colors.background))).padding(18.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                CatalogCover(book.copy(cover = book.cover ?: initial.cover), 104.dp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(book.title, style = MaterialTheme.typography.headlineSmall)
+                    if (book.authors.isNotBlank()) Text(book.authors, color = colors.onSurfaceVariant)
+                    BookDownloadAction(book, onDownload, onOpenSite, onViewDetail = { retry++ },
+                        compact = false, pending = pending)
+                }
+            }
+            Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (pending) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (failed) {
+                    Text("Informasi lengkap belum dapat dimuat.", color = colors.onSurfaceVariant)
+                    TextButton({ retry++ }) { Text("Coba lagi") }
+                }
+                val rows = listOfNotNull(
+                    "Sumber" to source.name,
+                    book.publisher?.let { "Penerbit" to it },
+                    book.editionYear?.let { "Tahun edisi" to it.toString() },
+                    book.pages?.let { "Halaman" to it.toString() },
+                    book.bookLanguages().takeIf { it.isNotEmpty() }?.let {
+                        "Bahasa" to it.joinToString(", ", transform = ::catalogLanguageLabel)
+                    },
+                    book.isbn?.let { "ISBN" to it },
+                    book.availableFiles.takeIf { it.isNotEmpty() }?.let {
+                        "Format" to it.joinToString(" · ") { option -> option.format.label() }
+                    }
+                )
+                Surface(shape = RoundedCornerShape(16.dp), color = colors.surfaceContainer) {
+                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        rows.forEach { (label, value) ->
+                            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(label, Modifier.weight(.36f), style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant)
+                                Text(value, Modifier.weight(.64f), style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                }
+                if (book.summary.isNotBlank()) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Sinopsis", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        if (book.summary.length > 280) TextButton({ summaryExpanded = !summaryExpanded }) {
+                            Text(if (summaryExpanded) "Ringkas" else "Selengkapnya")
+                        }
+                    }
+                    Text(book.summary, maxLines = if (summaryExpanded) Int.MAX_VALUE else 5,
+                        overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant)
+                }
+                if (tags.isNotEmpty()) {
+                    Text("Genre dan topik", style = MaterialTheme.typography.titleMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        tags.forEach { tag ->
+                            FilterChip(selected = false, onClick = { onTopic(tag) }, label = { Text(tag) })
+                        }
+                    }
+                }
+                Spacer(Modifier.height(30.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun BookDownloadAction(book: BookCatalogEntry, onDownload: (BookCatalogEntry) -> Unit,
+    onOpenSite: (String) -> Unit, onViewDetail: () -> Unit, compact: Boolean, pending: Boolean = false) {
+    val files = book.availableFiles
+    val site = book.site
+    var formats by remember { mutableStateOf(false) }
+    val action: (() -> Unit)? = when {
+        files.size > 1 -> {{ formats = true }}
+        files.size == 1 -> {{ onDownload(book.forDownload(files.single())) }}
+        book.detail != null && compact -> onViewDetail
+        site != null && !pending -> {{ onOpenSite(site) }}
+        else -> null
+    }
+    if (action != null) {
+        val label = when {
+            files.size > 1 -> "Unduh"
+            files.size == 1 -> "Unduh ${files.single().format.label()}"
+            book.detail != null && compact -> "Lihat detail"
+            else -> "Buka di situs"
+        }
+        Box {
+            val buttonContent: @Composable RowScope.() -> Unit = {
+                if (files.isNotEmpty()) {
+                    Icon(Icons.Rounded.Download, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(label)
+                if (files.size > 1) Icon(Icons.Rounded.ArrowDropDown, null, Modifier.size(16.dp))
+            }
+            if (compact) TextButton(action, content = buttonContent)
+            else Button(action, content = buttonContent)
+            DropdownMenu(formats, onDismissRequest = { formats = false }) {
+                files.forEach { option ->
+                    DropdownMenuItem(text = { Text("Unduh ${option.format.label()}") },
+                        onClick = { formats = false; onDownload(book.forDownload(option)) })
                 }
             }
         }
