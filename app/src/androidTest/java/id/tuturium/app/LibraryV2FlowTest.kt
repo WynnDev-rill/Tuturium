@@ -77,6 +77,11 @@ class LibraryV2FlowTest {
             val list = compose.onNodeWithTag("library-document-list")
             val search = compose.onNodeWithContentDescription("Cari dokumen")
             val filter = compose.onNodeWithContentDescription("Filter perpustakaan")
+            fun libraryBooksBounds() = compose.onAllNodesWithText("Buku").fetchSemanticsNodes()
+                .map { it.boundsInRoot }
+                .filter { it.width > 0 && it.height > 0 }
+                .minBy { it.top }
+            val booksBefore = libraryBooksBounds()
             val before = search.fetchSemanticsNode().boundsInRoot
             val filterBefore = filter.fetchSemanticsNode().boundsInRoot
             list.performScrollToKey("folder:${folders.last()}")
@@ -86,8 +91,7 @@ class LibraryV2FlowTest {
             filter.assertIsDisplayed()
             compose.onNodeWithContentDescription("Buat folder").assertIsDisplayed()
             compose.onNodeWithContentDescription("Opsi perpustakaan").assertIsDisplayed()
-            compose.onNode(androidx.compose.ui.test.hasText("Buku") and androidx.compose.ui.test.hasClickAction())
-                .assertIsDisplayed()
+            org.junit.Assert.assertEquals(booksBefore, libraryBooksBounds())
             compose.onNodeWithText("Folder").assertIsDisplayed()
             org.junit.Assert.assertEquals(before, search.fetchSemanticsNode().boundsInRoot)
             org.junit.Assert.assertEquals(filterBefore, filter.fetchSemanticsNode().boundsInRoot)
