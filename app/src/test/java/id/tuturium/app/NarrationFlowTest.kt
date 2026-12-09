@@ -21,6 +21,28 @@ class NarrationFlowTest {
         assertEquals(source.indexOf("12"), prepared.offsets[prepared.text.indexOf("dua belas")])
     }
 
+    @Test fun translatedIndonesianUsesTheOriginalReaderPronunciationAndOffsets() {
+        val source = "BAB IV: BUKU nomor 5 milik KPK."
+        val mapped = prepareTranslatedNarration(source, "id")
+        assertEquals(PreparedSpeech(source, IntArray(source.length) { it }).normalizedForNarration().text, mapped.text)
+        assertTrue(mapped.text.contains("buku"))
+        assertTrue(mapped.text.contains("lima"))
+        assertTrue(mapped.text.contains("ka pe ka"))
+        assertFalse(mapped.text.contains("IV"))
+        val five = source.indexOf('5')
+        val spokenFive = mapped.text.indexOf("lima")
+        assertEquals(five, mapped.offsets[spokenFive])
+        assertEquals(five, mapped.ends[spokenFive + 3])
+        assertEquals(source.indexOf("KPK"), mapped.offsets[mapped.text.indexOf("ka pe ka")])
+    }
+
+    @Test fun nonIndonesianTranslationKeepsItsLanguageAndOffsets() {
+        val source = "BOOK 5, Chapter IV."
+        val prepared = prepareTranslatedNarration(source, "en")
+        assertEquals(source, prepared.text)
+        assertArrayEquals(IntArray(source.length) { it }, prepared.offsets)
+    }
+
     @Test fun pageContinuationDoesNotMergeStableBookmarksAndParagraphPausesStayDistinct() {
         val document = ReadingDocument(listOf(Section("Halaman 1", "Ia berjalan menuju"),
             Section("Halaman 2", "penginapan. Hujan deras.\nIa beristirahat.")))

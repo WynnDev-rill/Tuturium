@@ -323,8 +323,7 @@ fun ModernLibrary(model: TuturiumModel, playback: Playback, onFolder: () -> Unit
 }
 
 @Composable
-fun ModernNavigation(tab: String, onHome: () -> Unit, onLibrary: () -> Unit, onBooks: () -> Unit,
-    onAdd: () -> Unit) {
+fun ModernNavigation(tab: String, onHome: () -> Unit, onLibrary: () -> Unit, onAdd: () -> Unit) {
     // Scaffold does not apply window insets automatically to a custom bottomBar.
     // Keep the entire navigation, including its labels, above Android's 3-button bar.
     Surface(modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
@@ -332,7 +331,6 @@ fun ModernNavigation(tab: String, onHome: () -> Unit, onLibrary: () -> Unit, onB
         Row(Modifier.fillMaxWidth().height(80.dp).padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceAround) {
             NavTab("Beranda", Icons.Rounded.Home, tab == "home", Modifier.weight(1f), onHome)
-            NavTab("Buku", Icons.Rounded.MenuBook, tab == "books", Modifier.weight(1f), onBooks)
             NavTab("Perpustakaan", Icons.Rounded.Description, tab == "library", Modifier.weight(1f), onLibrary)
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 Surface(onClick = onAdd, shape = CircleShape, color = Tile, modifier = Modifier.size(56.dp)) {
@@ -364,7 +362,7 @@ private fun NavTab(title: String, icon: androidx.compose.ui.graphics.vector.Imag
 @Composable
 fun ModernProfile(onBack: () -> Unit, onAccount: () -> Unit, onStats: () -> Unit,
     onSettings: () -> Unit, onVoices: () -> Unit, onStorage: () -> Unit,
-    onTrash: () -> Unit, onUpdate: () -> Unit, onAbout: () -> Unit, onBookSources: () -> Unit) {
+    onTrash: () -> Unit, onUpdate: () -> Unit, onAbout: () -> Unit) {
     val cloud by TuturiumCloud.state.collectAsStateWithLifecycle()
     LazyColumn(Modifier.fillMaxSize().background(Color.Black),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
@@ -404,7 +402,6 @@ fun ModernProfile(onBack: () -> Unit, onAccount: () -> Unit, onStats: () -> Unit
                 Column {
                     ProfileEntry(Icons.Rounded.Headphones, "Mendengarkan", onSettings)
                     ProfileEntry(Icons.Rounded.RecordVoiceOver, "Pustaka Suara", onVoices, "Suara Indonesia")
-                    ProfileEntry(Icons.Rounded.MenuBook, "Sumber buku", onBookSources)
                     ProfileEntry(Icons.Rounded.Storage, "Penyimpanan & Data", onStorage)
                     ProfileEntry(Icons.Rounded.DeleteOutline, "File yang Dihapus", onTrash)
                 }

@@ -6,7 +6,6 @@ import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.AtomicFile
-import com.google.mlkit.nl.languageid.LanguageIdentification
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
@@ -22,13 +21,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import kotlin.coroutines.resume
 
 internal data class TranslationRequest(
     val bookId: String,
@@ -69,9 +66,6 @@ internal class Translation private constructor(private val context: Context) {
             lines.associate { line -> line.substringBefore('\t') to line.substringAfter('\t') }
         }
     }
-    private val identifier by lazy { LanguageIdentification.getClient() }
-    private val detection = Mutex()
-    private val detected = linkedMapOf<Pair<String, Long>, String?>()
     private val cacheDir = File(context.noBackupFilesDir, "translation-cache")
     private val pages = object : LinkedHashMap<TranslationRequest, TranslatedPage>(9, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TranslationRequest, TranslatedPage>?): Boolean =
@@ -116,14 +110,17 @@ internal class Translation private constructor(private val context: Context) {
         }
     }
 
-    fun read(id: String): TranslationSettings = TranslationSettings(
-        enabled = prefs.getBoolean("$id.enabled", false),
-        target = prefs.getString("$id.target", "id") ?: "id",
-        sourceOverride = prefs.getString("$id.source", null)
-    )
+    fun read(id: String): TranslationSettings {
+        val source = prefs.getString("$id.source", null)?.takeIf { it in languages }
+        return TranslationSettings(
+            enabled = source != null && prefs.getBoolean("$id.enabled", false),
+            target = prefs.getString("$id.target", "id")?.takeIf { it in languages } ?: "id",
+            sourceOverride = source
+        )
+    }
 
     fun write(id: String, value: TranslationSettings) {
-        prefs.edit().putBoolean("$id.enabled", value.enabled).putString("$id.target", value.target)
+        prefs.edit().putBoolean("$id.enabled", value.enabled && value.sourceOverride != null).putString("$id.target", value.target)
             .putString("$id.source", value.sourceOverride).apply()
         releaseAudio()
         cancelPending()
@@ -133,43 +130,6 @@ internal class Translation private constructor(private val context: Context) {
     fun name(code: String): String = Locale.forLanguageTag(code).getDisplayLanguage(Locale.forLanguageTag("id"))
         .takeUnless { it.isBlank() || it == code }?.replaceFirstChar { it.titlecase(Locale.forLanguageTag("id")) }
         ?: languages[code] ?: code
-
-    suspend fun source(id: String, stamp: Long, document: ReadingDocument, settings: TranslationSettings): String? {
-        settings.sourceOverride?.let { return it }
-        return detection.withLock {
-            val key = id to stamp
-            if (detected.containsKey(key)) return@withLock detected[key]
-            val sample = withContext(Dispatchers.Default) {
-                buildString {
-                    for (section in document.sections) {
-                        if (length >= 2_000) break
-                        append(section.text.take(2_000 - length))
-                        append(' ')
-                    }
-                }
-            }
-            val result = identify(sample, 100, .62f)
-            detected[key] = result
-            if (detected.size > 12) detected.remove(detected.keys.first())
-            result
-        }
-    }
-
-    private suspend fun identify(text: String, minimumLetters: Int, confidence: Float): String? {
-        if (text.count(Char::isLetter) < minimumLetters) return null
-        return suspendCancellableCoroutine { continuation ->
-            identifier.identifyPossibleLanguages(text).addOnCompleteListener { task ->
-                if (!continuation.isActive) return@addOnCompleteListener
-                val lead = if (task.isSuccessful) task.result.maxByOrNull { it.confidence } else null
-                val code = when (val language = lead?.languageTag?.substringBefore('-')) {
-                    "in" -> "id"
-                    "iw" -> "he"
-                    else -> language
-                }
-                continuation.resume(code?.takeIf { it in languages && (lead?.confidence ?: 0f) >= confidence })
-            }
-        }
-    }
 
     suspend fun observePage(request: TranslationRequest, document: ReadingDocument, paging: TranslationPages,
         retry: Boolean, onUpdate: (TranslatedPage) -> Unit): TranslatedPage {
@@ -453,24 +413,18 @@ internal class Translation private constructor(private val context: Context) {
         val prepareStart = SystemClock.elapsedRealtime()
         val inputs = paging.sources(document, request.options, request.page)
         val to = request.settings.target
+        val from = request.settings.sourceOverride?.takeIf { it in languages }
+            ?: throw TranslationUnavailable("Pilih bahasa sumber.")
         val order = inputs.map(TranslationSource::start)
         if (inputs.none { it.text.any(Char::isLetter) }) {
-            publish(TranslatedPage(request.page, inputs.map { it.translated(it.text) }, to, order, true))
+            publish(TranslatedPage(request.page, inputs.map { it.translated(it.text) }, from, order, true))
             return
-        }
-        val pageSample = inputs.asSequence().map { it.text }.take(12).joinToString(" ").take(2_000)
-        val from = request.settings.sourceOverride ?: identify(pageSample, 100, .74f)
-            ?: source(request.bookId, request.stamp, document, request.settings)
-            ?: throw TranslationUnavailable("Bahasa sumber belum dikenali. Pilih bahasa sumber.")
-        // Keep the existing language detection thresholds, cache identity and model input.
-        val languagesByBlock = inputs.map { input ->
-            request.settings.sourceOverride ?: identify(input.text.take(1_500), 100, .82f) ?: from
         }
         val digest = model.state.value.digest
         val hash = MessageDigest.getInstance("SHA-256")
         hash.update("translate-v3|$digest|$from|$to|".toByteArray())
-        for ((input, language) in inputs.zip(languagesByBlock)) {
-            hash.update(language.toByteArray())
+        for (input in inputs) {
+            hash.update(from.toByteArray())
             hash.update("${input.passes.first}:${input.passes.last}:${input.startOffset}:${input.endOffset}:${input.text.length}:".toByteArray())
             hash.update(input.text.toByteArray())
         }
@@ -486,7 +440,7 @@ internal class Translation private constructor(private val context: Context) {
         // Publish the actual page denominator before the first block finishes.
         snapshot()
         val job = kotlin.coroutines.coroutineContext
-        val prefixes = mutableMapOf<String, ByteArray>()
+        val prefix by lazy { prompt(from, to).toByteArray() }
         try {
             while (true) {
                 job.ensureActive()
@@ -495,8 +449,7 @@ internal class Translation private constructor(private val context: Context) {
                     ?: outputs.indexOfFirst { it == null }.takeIf { it >= 0 }
                     ?: break
                 val input = inputs[index]
-                val language = languagesByBlock[index]
-                val output = if (language == to || input.text.none(Char::isLetter)) input.text else {
+                val output = if (from == to || input.text.none(Char::isLetter)) input.text else {
                     if (digest == null) throw TranslationUnavailable("Unduh model TranslateGemma untuk menerjemahkan.")
                     if (memoryInfo().lowMemory) {
                         closeEngine()
@@ -514,7 +467,6 @@ internal class Translation private constructor(private val context: Context) {
                     if (handle != 0L && engineSetting != setting) closeEngine()
                     if (handle == 0L) openEngine(setting, workers, ticket, job)
                     val start = SystemClock.elapsedRealtime()
-                    val prefix = prefixes.getOrPut(language) { prompt(language, to).toByteArray() }
                     val candidate = try {
                         try {
                             translate(input.text, prefix, workers, ticket)
@@ -550,11 +502,8 @@ internal class Translation private constructor(private val context: Context) {
                             "tokens=$outputTokens thermal=$thermal workers=$workers")
                     val sample = elapsed.toDouble() / input.text.length.coerceAtLeast(1)
                     inferenceMsPerChar = inferenceMsPerChar?.let { it * .7 + sample * .3 } ?: sample
-                    if (candidate.trim() == input.text.trim() && input.text.count(Char::isLetter) >= 35)
-                        throw TranslationUnavailable("Bagian ${index + 1} masih berbahasa sumber. Coba lagi atau periksa pilihan bahasa.")
-                    val outputLanguage = identify(candidate.take(2_000), 100, .80f)
-                    if (outputLanguage != null && outputLanguage != to)
-                        throw TranslationUnavailable("Bagian ${index + 1} tidak sesuai bahasa tujuan. Periksa bahasa sumber.")
+                    // A translated block may keep quotes, names, and excerpts in another language.
+                    // Do not reject the block or stop narration based on its language mixture.
                     candidate
                 }
                 job.ensureActive()

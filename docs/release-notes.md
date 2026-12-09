@@ -1,3 +1,10 @@
+## Tuturium 1.3.41
+
+- Katalog daring Buku dan pengaturan Sumber buku dihapus. Perpustakaan, impor, dan dokumen yang sudah disimpan tetap tersedia.
+- Pilih bahasa utama sumber secara manual. Kutipan atau istilah dalam bahasa lain tidak menghentikan terjemahan halaman.
+- Audio terjemahan Indonesia memakai normalisasi pembaca yang sama untuk angka, kapital, singkatan, dan angka Romawi kontekstual. Teks yang tampil tetap asli dari hasil terjemahan.
+- Mode PDF mengikuti posisi audio terjemahan dengan sorotan kata pada teks sumber; tata letak PDF tetap utuh.
+
 ## Tuturium 1.3.40
 
 - Mesin NPU Hexagon memakai HVX untuk menghindari jalur HMX yang dilaporkan menghasilkan keluaran rusak pada Snapdragon 8s Gen 3.
