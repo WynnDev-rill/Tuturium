@@ -204,7 +204,8 @@ class LibraryV2FlowTest {
 
     @Test fun aboutOpensDedicatedPage() {
         compose.onNodeWithContentDescription("Buka profil").performClick()
-        compose.onNodeWithText("Tentang Tuturium").performScrollTo().performClick()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Tentang Tuturium"))
+        compose.onNodeWithText("Tentang Tuturium").performClick()
         compose.onNodeWithText("Tentang Tuturium").assertIsDisplayed()
         compose.onNodeWithText("Versi ${BuildConfig.VERSION_NAME}").assertIsDisplayed()
     }
