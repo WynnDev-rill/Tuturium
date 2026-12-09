@@ -177,21 +177,19 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
     val translationEnabled = translationSettings.enabled
     val translationStamp = remember(book.id, document) { Library.get(context).documentModifiedAt(book.id) }
     var paging by remember(book.id, document) { mutableStateOf<TranslationPages?>(null) }
-    var translationSource by remember(book.id, document, translationSettings.sourceOverride) { mutableStateOf<String?>(null) }
-    var detectingSource by remember(book.id, document, translationSettings.sourceOverride) { mutableStateOf(false) }
+    var preparingTranslationPages by remember(book.id, document, translationSettings.sourceOverride) { mutableStateOf(false) }
     var translationIssue by remember(book.id, document, translationSettings.sourceOverride) { mutableStateOf<String?>(null) }
     LaunchedEffect(book.id, document, translationEnabled, translationSettings.sourceOverride) {
         if (!translationEnabled) return@LaunchedEffect
         translationIssue = null
-        detectingSource = true
+        preparingTranslationPages = true
         try {
-            translationSource = translator.source(book.id, translationStamp, document, translationSettings)
             paging = translationPaging(context, book, document, docxPreview)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             translationIssue = "Halaman terjemahan tidak dapat disiapkan."
-        } finally { detectingSource = false }
+        } finally { preparingTranslationPages = false }
     }
     DisposableEffect(visible, book.id, translationEnabled) {
         onDispose { if (visible && translationEnabled) translator.releaseViewport(book.id) }
@@ -337,7 +335,10 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                     if (darkPage) "Ganti ke tema ebook terang" else "Ganti ke tema ebook gelap")
             }
             IconToggleButton(checked = translationEnabled,
-                onCheckedChange = { changeTranslation(translationSettings.copy(enabled = it)) },
+                onCheckedChange = {
+                    if (it && translationSettings.sourceOverride == null) panel = "translationSource"
+                    else changeTranslation(translationSettings.copy(enabled = it))
+                },
                 modifier = Modifier.testTag("reader-translation-toggle"),
                 colors = IconButtonDefaults.iconToggleButtonColors(
                     checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -369,7 +370,12 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                     docxPreview = docxPreview,
                     activePassText = document.passes.getOrNull(current)?.text.takeIf { docxPreview != null },
                     translationPage = page.takeIf { translationEnabled },
-                    translationBlock = translatedBlock)
+                    translationBlock = translatedBlock,
+                    translationRange = playback.translationRange.takeIf {
+                        active && !playback.completed && translatedBlock != null &&
+                            translatedBlock.contains(requestedWord) &&
+                            playback.translationBlock == translatedBlock.passes.first
+                    })
             }
         } else if (showPdf && canPreviewDocx) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -635,7 +641,7 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                 TranslationProgressBadge(
                     percent,
                     Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 9.dp),
-                    running = translationError == null && (detectingSource || workingTranslation == translationRequest),
+                    running = translationError == null && (preparingTranslationPages || workingTranslation == translationRequest),
                     problem = translationError != null,
                     tokenCount = translator::generatedTokens,
                     onClick = { panel = "translationStatus" }
@@ -724,8 +730,8 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                     Text("Coba lagi")
                 } else TextButton(onClick = { panel = null }) { Text("Tutup") }
             })
-        "translation" -> ReaderTranslationSheet(translator, translationSettings,
-            translatedPage?.source ?: translationSource, detectingSource, ::changeTranslation, onDelete = {
+        "translation", "translationSource" -> ReaderTranslationSheet(translator, translationSettings,
+            selectSourceToEnable = panel == "translationSource", change = ::changeTranslation, onDelete = {
                 if (active) ReadingService.command(context, ReadingService.TRANSLATION_CHANGED, book.id)
             }, dismiss = { panel = null })
         "voices" -> ReaderVoiceSheet(model) { panel = null }

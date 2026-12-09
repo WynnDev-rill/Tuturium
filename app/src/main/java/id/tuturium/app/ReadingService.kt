@@ -487,10 +487,10 @@ class ReadingService : Service() {
                 translationOffset = offset
                 current = current.copy(translationBlock = block.passes.first, translationStatus = null)
                 translationJob = null
-                if (block.text.isBlank() || offset == block.text.length) {
+                val speech = prepareTranslatedNarration(block.text, translation.target)
+                if (speech.text.isBlank() || speech.startAt(offset) < 0 || offset == block.text.length) {
                     advanceTranslation(cursor, current.effectiveSpeed)
                 } else {
-                    val speech = PreparedSpeech(block.text, IntArray(block.text.length) { it })
                     speakPrepared(document, settings, options, offline, speech)
                 }
             } catch (cancelled: CancellationException) {
@@ -786,9 +786,8 @@ class ReadingService : Service() {
                 val request = previous.request.copy(page = paging.page(next.passIndex, next.offset))
                 val upcoming = translator.audioBlock(request, document, paging, next, queued = true)
                 produced = upcoming
-                if (upcoming.block.text.isBlank()) continue
-                val text = upcoming.block.text
-                val speech = PreparedSpeech(text, IntArray(text.length) { it })
+                val speech = prepareTranslatedNarration(upcoming.block.text, request.settings.target)
+                if (speech.text.isBlank()) continue
                 val pause = document.pauseAfter(upcoming.block.passes.last, options)
                 return OfflinePass(next.passIndex, speech, pause.totalMs, pause.extraMs, upcoming, next.offset)
             }
@@ -955,7 +954,7 @@ class ReadingService : Service() {
                 if (preparedEnd < activePrepared.text.length) {
                     preparedStart = preparedEnd
                     translated?.let { cursor ->
-                        translationOffset = preparedStart
+                        translationOffset = activePrepared.offsets[preparedStart]
                         translator.checkpoint(cursor, current.index, translationOffset)
                         current = current.copy(translationRange = null)
                         tts?.let { enqueueGoogleSegment(it, ReadingSettings.read(this@ReadingService).volume) }

@@ -93,6 +93,12 @@ internal fun PreparedSpeech.normalizedForNarration(): PreparedSpeech {
     return PreparedSpeech(normalized.toString(), sourceStarts.toIntArray(), sourceEnds.toIntArray())
 }
 
+/** Normalize what is spoken, not the translated text shown to the reader. */
+internal fun prepareTranslatedNarration(text: String, target: String): PreparedSpeech {
+    val original = PreparedSpeech(text, IntArray(text.length) { it })
+    return if (target == "id") original.normalizedForNarration() else original
+}
+
 private fun String.withoutClosingPunctuation() = trimEnd().trimEnd('"', '\'', '”', '’', '»', ')', ']', '}')
 
 private val pageLabels = Regex("^Halaman ([1-9][0-9]*)$")

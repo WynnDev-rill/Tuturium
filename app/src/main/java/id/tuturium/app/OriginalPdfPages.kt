@@ -87,6 +87,7 @@ internal fun OriginalPdfPages(
     onReadWord: (WordSelection) -> Unit, onVisiblePage: (Int) -> Unit = {},
     docxPreview: DocxPagePreview? = null, activePassText: String? = null,
     translationPage: Int? = null, translationBlock: TranslationBlock? = null,
+    translationRange: IntRange? = null,
     onTranslationOverlay: (Boolean) -> Unit = {}
 ) {
     val session = remember(source.path) { PdfPageSession(source) }
@@ -252,6 +253,7 @@ internal fun OriginalPdfPages(
                     currentPass, spokenRange, highlightSentence, highlightColor, darkPage,
                     viewportWidth, zoom, renderWidth, { horizontalOffset }, docxPreview,
                     translationBlock = translationBlock.takeIf { translationPage == index },
+                    translationRange = translationRange.takeIf { translationPage == index },
                     onTranslationOverlay = { fits -> if (translationPage == index) onTranslationOverlay(fits) },
                     onActiveBand = { band -> if (index == target) activeBand = band }, onRead = pass
                     ?.takeUnless { reading && index == target }
@@ -355,7 +357,7 @@ private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
     currentPass: Int, spokenRange: IntRange?, highlightSentence: Boolean, highlightColor: Color, dark: Boolean,
     viewportWidth: Int, zoom: Float, renderWidth: Int, horizontalOffset: () -> Float,
     docxPreview: DocxPagePreview?,
-    translationBlock: TranslationBlock?, onTranslationOverlay: (Boolean) -> Unit,
+    translationBlock: TranslationBlock?, translationRange: IntRange?, onTranslationOverlay: (Boolean) -> Unit,
     onActiveBand: (Pair<Float, Float>?) -> Unit, onRead: (() -> Unit)?) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -447,8 +449,19 @@ private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
                     if (translationBlock != null) paragraph
                     else if (highlightSentence) pdfSentenceHighlightHits(hits, currentPass) else emptyList()
                 }
-                val words = remember(hits, currentPass, spokenRange) {
-                    if (spokenRange != null) pdfHighlightWords(hits, currentPass, spokenRange) else emptyList()
+                val orderedParagraph = remember(paragraph) {
+                    paragraph.sortedWith(compareBy({ it.selection?.passIndex }, { it.selection?.offset }))
+                }
+                val translatedStarts = remember(translationBlock) {
+                    translationBlock?.text?.let(::pdfTranslatedWordStarts).orEmpty()
+                }
+                val words = remember(hits, currentPass, spokenRange, translationRange, orderedParagraph, translatedStarts) {
+                    when {
+                        translationRange != null -> pdfTranslatedWordIndex(translatedStarts, translationRange.first,
+                            orderedParagraph.size)?.let { listOf(orderedParagraph[it]) }.orEmpty()
+                        spokenRange != null -> pdfHighlightWords(hits, currentPass, spokenRange)
+                        else -> emptyList()
+                    }
                 }
                 val passHits = remember(hits, currentPass) { pdfHighlightWords(hits, currentPass, null) }
                 val sentenceBands = remember(sentence) { pdfHighlightBands(sentence) }
@@ -461,8 +474,8 @@ private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
                     }
                 }
                 val bandHits = when {
-                    paragraph.isNotEmpty() -> paragraph
                     words.isNotEmpty() -> words
+                    paragraph.isNotEmpty() -> paragraph
                     else -> passHits.take(1)
                 }
                 val band = if (bandHits.isEmpty()) null else bandHits.minOf { it.top } to bandHits.maxOf { it.bottom }
@@ -504,7 +517,7 @@ private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
                     }
                 }
                 if (translationBlock != null) {
-                    PdfTranslationOverlay(translationBlock, paragraph, hits, pageWidth, pageHeight,
+                    PdfTranslationOverlay(translationBlock, translationRange, paragraph, hits, pageWidth, pageHeight,
                         onTranslationOverlay, Modifier.align(Alignment.TopStart))
                 }
                 Box(Modifier.align(Alignment.TopStart).offset {
@@ -538,7 +551,7 @@ private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
 }
 
 @Composable
-private fun PdfTranslationOverlay(block: TranslationBlock, paragraph: List<PdfWordHit>,
+private fun PdfTranslationOverlay(block: TranslationBlock, range: IntRange?, paragraph: List<PdfWordHit>,
     pageHits: List<PdfWordHit>, pageWidth: Int, pageHeight: Int, report: (Boolean) -> Unit,
     modifier: Modifier = Modifier) {
     val density = LocalDensity.current
@@ -566,7 +579,17 @@ private fun PdfTranslationOverlay(block: TranslationBlock, paragraph: List<PdfWo
         shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
-        Text(block.text, Modifier.padding(10.dp), style = style)
+        val tint = MaterialTheme.colorScheme.primary.copy(alpha = .25f)
+        val highlighted = remember(block.text, range, tint) {
+            AnnotatedString.Builder(block.text).apply {
+                if (range != null && range.first in block.text.indices && range.last >= range.first) {
+                    addStyle(androidx.compose.ui.text.SpanStyle(background = tint,
+                        textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline),
+                        range.first, minOf(block.text.lastIndex, range.last) + 1)
+                }
+            }.toAnnotatedString()
+        }
+        Text(highlighted, Modifier.padding(10.dp), style = style)
     }
 }
 
