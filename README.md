@@ -44,7 +44,9 @@ Cara cepat melalui Termux atau terminal yang telah login dengan `gh auth login`:
 bash scripts/setup-signing-secrets.sh /lokasi/Tuturium-signing-key.zip
 ```
 
-Skrip mengunggah nilai sebagai GitHub Actions secrets secara privat, tidak mencetak atau menyimpan nilai dalam repo, kemudian memicu build bertanda tangan. Prasyarat: `gh`, `unzip`, dan `base64`. Alternatif: atur dua nilai tersebut melalui [Repository Actions secrets](https://github.com/WynnDev-rill/Tuturium/settings/secrets/actions), lalu pilih **Actions → Signed Android release → Run workflow** pada `main` tanpa mengisi tag.
+Skrip mengunggah nilai sebagai GitHub Actions secrets secara privat, lalu memicu build bertanda tangan untuk tag versi pada `main`. Prasyarat: `gh`, `unzip`, dan `base64`. Alternatif: atur dua nilai tersebut melalui [Repository Actions secrets](https://github.com/WynnDev-rill/Tuturium/settings/secrets/actions), lalu pilih **Actions → Signed Android release → Run workflow** pada `main` tanpa mengisi tag.
+
+Untuk menyiapkan rilis, simpan perubahan di branch, jalankan pengujian, merge ke `main`, lalu buat tag `vMAJOR.MINOR.PATCH` pada commit hasil merge. Push `main` dan tag bersama, atau jalankan workflow dengan tag yang sudah tersedia. APK dibangun dari commit yang ditunjuk tag.
 
 Setelah berhasil, rilis terbaru ada di [GitHub Releases](https://github.com/WynnDev-rill/Tuturium/releases/latest) dan dapat diperiksa dari menu **Profil → Pembaruan aplikasi**. Versi baru harus memakai sertifikat yang sama agar bisa memperbarui instalasi yang sudah ada tanpa menghapus data.
 
@@ -89,9 +91,15 @@ Di **Profil → Akun**, pilih **Masuk dengan Google**. Tuturium meminta izin Goo
 - Navigasi bawah sekarang menghormati area aman tombol navigasi sistem Android.
 - APK **release** dioptimalkan untuk perangkat **ARM64** saja dan memakai R8/resource shrinking. Berbeda dari APK debug universal untuk pengujian emulator. Tidak ada perubahan pada kualitas model OCR atau mesin TTS; perangkat dengan arsitektur x86 atau 32-bit tidak didukung oleh APK release personal ini.
 
+## Terjemahan offline
+
+Buka **Opsi pembaca → Terjemahan** untuk mengaktifkannya pada dokumen, memilih bahasa tujuan, dan mengunduh TranslateGemma 4B Q4_K_S (2,38 GB). Bahasa sumber dideteksi di perangkat dan bisa dikoreksi di menu yang sama. Untuk narasi, siapkan suara offline untuk bahasa tujuan. Pemutar menunjukkan status menunggu jika halaman terjemahan berikutnya belum siap.
+
+Bobot model diunduh terpisah dari APK dan diverifikasi terhadap ukuran serta SHA-256 revisinya. PDF dan Teks berbagi hasil per halaman. PDF tetap dirender dari dokumen asli dan membuka panel terjemahan jika lapisan sejajar blok tidak muat. [Model GGUF](https://huggingface.co/bullerwins/translategemma-4b-it-GGUF) · [TranslateGemma](https://developers.googleblog.com/en/translategemma/) · [llama.cpp](https://github.com/ggml-org/llama.cpp/tree/b13093)
+
 ## Build dan pengujian
 
-Gunakan JDK 17, Android SDK Platform 35, dan Build Tools 35.0.0. Atur `ANDROID_HOME` atau `sdk.dir` di `local.properties`.
+Gunakan JDK 17, Android SDK Platform 35, Build Tools 35.0.0, NDK 27.2.12479018, dan CMake 3.22.1. Atur `ANDROID_HOME` atau `sdk.dir` di `local.properties`.
 
 ```bash
 ./gradlew testDebugUnitTest lintDebug assembleDebug

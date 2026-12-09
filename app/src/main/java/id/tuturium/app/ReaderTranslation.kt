@@ -1,0 +1,185 @@
+package id.tuturium.app
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
+@Composable
+internal fun ReaderTranslationSheet(translator: Translation, settings: TranslationSettings,
+    source: String?, detecting: Boolean, change: (TranslationSettings) -> Unit,
+    onDelete: () -> Unit, dismiss: () -> Unit) {
+    val model by translator.model.state.collectAsStateWithLifecycle()
+    var language by remember { mutableStateOf<String?>(null) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    val names = remember(translator) { translator.languages.keys.sortedBy(translator::name) }
+    TuturiumSheet(onDismissRequest = dismiss, containerColor = SpeechifyPanel) {
+        if (language != null) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { language = null }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali") }
+                Text(if (language == "target") "Bahasa tujuan" else "Bahasa sumber",
+                    style = MaterialTheme.typography.titleLarge)
+            }
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 490.dp).padding(horizontal = 20.dp)) {
+                if (language == "source") item {
+                    ListItem(headlineContent = { Text("Deteksi otomatis") },
+                        modifier = Modifier.clickable {
+                            change(settings.copy(sourceOverride = null))
+                            language = null
+                        })
+                }
+                items(names, key = { it }) { code ->
+                    val selected = (if (language == "target") settings.target else settings.sourceOverride) == code
+                    val select = {
+                        change(if (language == "target") settings.copy(target = code)
+                            else settings.copy(sourceOverride = code))
+                        language = null
+                    }
+                    ListItem(headlineContent = { Text(translator.name(code)) },
+                        trailingContent = { RadioButton(selected, onClick = null) },
+                        modifier = Modifier.clickable(onClick = select))
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxWidth().heightIn(max = 660.dp).verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp)) {
+                Text("Terjemahan", style = MaterialTheme.typography.titleLarge)
+                ListItem(headlineContent = { Text("Aktifkan terjemahan") },
+                    supportingContent = { Text("Untuk dokumen ini") },
+                    leadingContent = { Icon(Icons.Rounded.Translate, null) },
+                    trailingContent = {
+                        Switch(settings.enabled, { change(settings.copy(enabled = it)) },
+                            modifier = Modifier.semantics { contentDescription = "Aktifkan terjemahan dokumen" })
+                    })
+                ListItem(headlineContent = { Text("Bahasa tujuan") },
+                    supportingContent = { Text(translator.name(settings.target)) },
+                    modifier = Modifier.clickable { language = "target" })
+                ListItem(headlineContent = { Text("Bahasa sumber") },
+                    supportingContent = { Text(when {
+                        settings.sourceOverride != null -> translator.name(settings.sourceOverride)
+                        detecting -> "Mendeteksi bahasa…"
+                        source != null -> "${translator.name(source)} · Terdeteksi otomatis"
+                        settings.enabled -> "Belum dikenali. Pilih bahasa sumber."
+                        else -> "Deteksi otomatis saat diaktifkan"
+                    }) },
+                    trailingContent = {
+                        TextButton(onClick = { language = "source" }) {
+                            Text(if (settings.enabled && source == null && !detecting) "Pilih" else "Ubah")
+                        }
+                    })
+                if (settings.enabled && source == settings.target) Text("Bahasa sumber dan tujuan sama.",
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                Text("TranslateGemma 4B", style = MaterialTheme.typography.titleMedium)
+                Text("2,38 GB · Q4_K_S · Inferensi offline setelah diunduh",
+                    style = MaterialTheme.typography.bodySmall, color = SpeechifyMuted)
+                val received = model.received
+                model.error?.let { Text(it, color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(top = 8.dp)) }
+                when {
+                    model.deleting -> Text("Menghapus model…", Modifier.padding(vertical = 12.dp))
+                    received != null -> {
+                        val fraction = (received.toDouble() / TRANSLATION_MODEL_BYTES).toFloat()
+                        LinearProgressIndicator(progress = { fraction },
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp))
+                        Text("${(fraction * 100).toInt()}% · ${received / 1_000_000} MB")
+                        TextButton(onClick = translator.model::cancel) { Text("Batalkan unduhan") }
+                    }
+                    model.digest != null -> {
+                        Text("Model siap digunakan", Modifier.padding(top = 12.dp))
+                        TextButton(onClick = { confirmDelete = true }) { Text("Hapus model") }
+                    }
+                    else -> {
+                        Button(onClick = translator.model::download, modifier = Modifier.padding(top = 12.dp)) {
+                            Text(if (model.error == null) "Unduh model" else "Coba lagi")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (confirmDelete) TuturiumDialog(onDismissRequest = { confirmDelete = false },
+        title = { Text("Hapus model terjemahan?") },
+        text = { Text("Model dan cache terjemahan akan dihapus dari perangkat.") },
+        confirmButton = { TextButton(onClick = {
+            translator.model.delete()
+            onDelete()
+            confirmDelete = false
+        }) { Text("Hapus") } },
+        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Batal") } })
+}
+
+@Composable
+internal fun TranslationPageContent(result: TranslatedPage?, page: Int, message: String?, pending: Boolean,
+    current: Int, spokenRange: IntRange?, follow: Boolean, color: Color, fontSize: Float,
+    modifier: Modifier = Modifier, compact: Boolean = false, onRead: (WordSelection) -> Unit,
+    typeface: androidx.compose.ui.text.font.FontFamily? = null, bold: Boolean = false,
+    previous: (() -> Unit)? = null, next: (() -> Unit)? = null) {
+    Column(modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!compact) IconButton(onClick = { previous?.invoke() }, enabled = previous != null) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Halaman terjemahan sebelumnya")
+            }
+            Text("Terjemahan · Halaman ${page + 1}", Modifier.weight(1f),
+                style = MaterialTheme.typography.labelLarge)
+            if (!compact) IconButton(onClick = { next?.invoke() }, enabled = next != null) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Halaman terjemahan berikutnya")
+            }
+        }
+        if (message != null || result == null) {
+            Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (pending) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(message ?: "Menyiapkan terjemahan…", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        if (result != null) {
+            val readable = remember(result) { result.blocks.filter { it.text.isNotBlank() } }
+            val item = readable.indexOfFirst { current in it.passes }
+            val list = rememberLazyListState()
+            LaunchedEffect(result.number, item, follow) {
+                if (follow && item >= 0 && !list.isScrollInProgress &&
+                    list.layoutInfo.visibleItemsInfo.none { it.index == item }) list.scrollToItem(item)
+            }
+            if (readable.isEmpty()) Text("Halaman ini tidak memiliki teks untuk diterjemahkan.",
+                Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
+            LazyColumn(state = list, contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                items(readable, key = { it.passes.first }) { block ->
+                    val range = spokenRange?.takeIf { current in block.passes }
+                    val highlighted = remember(block, range, color) {
+                        buildAnnotatedString {
+                            append(block.text)
+                            if (range != null && range.first in block.text.indices)
+                                addStyle(SpanStyle(background = color.copy(alpha = .4f), fontWeight = FontWeight.Bold),
+                                    range.first, (range.last + 1).coerceAtMost(length))
+                        }
+                    }
+                    Text(highlighted, Modifier.fillMaxWidth().clickable { onRead(block.start) },
+                        fontFamily = typeface, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+                        fontSize = fontSize.sp, lineHeight = (fontSize * 1.46f).sp)
+                }
+            }
+        }
+    }
+}

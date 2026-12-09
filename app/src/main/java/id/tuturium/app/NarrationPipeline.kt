@@ -7,7 +7,9 @@ internal class NarrationPipeline(private val document: ReadingDocument, private 
     private var paragraph: Pair<Int, Int>? = null
     private var prepared = PreparedSpeech("", IntArray(0))
 
-    fun prepare(index: Int): PreparedSpeech {
+    fun prepare(index: Int): PreparedSpeech = source(index).normalizedForNarration()
+
+    fun source(index: Int): PreparedSpeech {
         val pass = document.passes[index]
         val speech = if (!options.skipEnabled) {
             PreparedSpeech(pass.text, IntArray(pass.text.length) { it })
@@ -20,7 +22,7 @@ internal class NarrationPipeline(private val document: ReadingDocument, private 
             prepared.forPass(pass)
         }
         val excluded = document.narrationLayout.excluded(index, options)
-        return speech.excluding(excluded).normalizedForNarration()
+        return speech.excluding(excluded)
     }
 }
 

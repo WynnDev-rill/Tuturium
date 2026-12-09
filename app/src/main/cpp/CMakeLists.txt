@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 3.22)
+project(tuturium_translation LANGUAGES C CXX)
+
+include(FetchContent)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+set(GGML_LLAMAFILE OFF CACHE BOOL "" FORCE)
+if(ANDROID_ABI STREQUAL "x86_64")
+    # The Cloud emulator lacks AVX and older Android x86 devices may lack it too.
+    foreach(flag AVX AVX2 BMI2 F16C FMA)
+        set(GGML_${flag} OFF CACHE BOOL "" FORCE)
+    endforeach()
+endif()
+set(LLAMA_OPENSSL OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_COMMON OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+set(CMAKE_TLS_VERIFY ON)
+FetchContent_Declare(llama_cpp
+    URL https://codeload.github.com/ggml-org/llama.cpp/tar.gz/refs/tags/b13093
+    URL_HASH SHA256=8df2e9ef13f82984ce0fd645dd74b6b3158a0bf07042980431cac0ec7bd215ff)
+FetchContent_MakeAvailable(llama_cpp)
+
+add_library(tuturium_translation SHARED translation.cpp)
+target_compile_features(tuturium_translation PRIVATE cxx_std_17)
+target_link_libraries(tuturium_translation PRIVATE llama)
+target_link_options(tuturium_translation PRIVATE "-Wl,-z,max-page-size=16384")

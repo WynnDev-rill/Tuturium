@@ -729,16 +729,18 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun seek(index: Int) {
+    fun seek(index: Int, offset: Int = 0) {
         val book = reader ?: return
         val next = index.coerceIn(0, book.count - 1)
+        val length = content?.passes?.getOrNull(next)?.text?.length ?: 0
+        val word = offset.coerceIn(0, (length - 1).coerceAtLeast(0))
         if (ReadingService.state.value.bookId == book.id) {
-            ReadingService.command(app, ReadingService.SEEK, index = next)
+            ReadingService.command(app, ReadingService.SEEK, index = next, offset = word)
         } else {
             position = next
-            positionOffset = 0
+            positionOffset = word
             viewModelScope.launch {
-                safe("Posisi gagal disimpan") { withContext(databaseWrites) { library.position(book.id, next) } }
+                safe("Posisi gagal disimpan") { withContext(databaseWrites) { library.position(book.id, next, word) } }
             }
         }
     }

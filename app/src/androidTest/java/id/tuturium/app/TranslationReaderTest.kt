@@ -1,0 +1,109 @@
+package id.tuturium.app
+
+import android.view.KeyEvent
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class TranslationReaderTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test fun translationMenuPrecedesBookmarkAndSharesPhysicalPageWithText() {
+        val context = compose.activity
+        val library = Library.get(context)
+        val translator = Translation.get(context)
+        val sentence = "Perpustakaan menyimpan semua buku yang dapat dibaca setiap hari."
+        val second = "Halaman terakhir menerangkan cara menyimpan dan menemukan dokumen."
+        val document = ReadingDocument(listOf(
+            Section("Halaman 1", sentence), Section("Halaman 2", second)
+        ))
+        val book = library.add("Uji PDF terjemahan", "PDF", document)
+        val file = File.createTempFile("translation-test-", ".pdf", context.cacheDir)
+        try {
+            PDFBoxResourceLoader.init(context)
+            PDDocument().use { pdf ->
+                for (line in listOf(sentence, second)) {
+                    val page = PDPage().also(pdf::addPage)
+                    PDPageContentStream(pdf, page).use {
+                        it.beginText()
+                        it.setFont(PDType1Font.HELVETICA, 12f)
+                        it.newLineAtOffset(35f, 700f)
+                        it.showText(line)
+                        it.endText()
+                    }
+                }
+                pdf.save(file)
+            }
+            library.saveOriginalPdf(book.id, file)
+            library.position(book.id, 1)
+            compose.runOnIdle { translator.write(book.id, TranslationSettings(sourceOverride = "id")) }
+            compose.onNodeWithText("Perpustakaan").performClick()
+            waitForText(book.title)
+            compose.onNodeWithText(book.title).performClick()
+            compose.onNodeWithContentDescription("Opsi pembaca").performClick()
+            val translation = compose.onNodeWithText("Terjemahan")
+            val bookmark = compose.onNodeWithText("Buat bookmark")
+            translation.assertIsDisplayed()
+            assertTrue(translation.fetchSemanticsNode().boundsInWindow.top <
+                bookmark.fetchSemanticsNode().boundsInWindow.top)
+            translation.performClick()
+            compose.onNodeWithText("Unduh model").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Aktifkan terjemahan dokumen").performClick()
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            compose.waitUntil(30_000) {
+                compose.onAllNodesWithText(second).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Teks").performClick()
+            waitForText("Terjemahan · Halaman 2")
+            compose.onNodeWithText(second).assertIsDisplayed()
+            assertEquals(1, library.book(book.id)?.position)
+            assertNull(translator.model.state.value.digest)
+        } finally {
+            compose.runOnIdle { translator.write(book.id, TranslationSettings()) }
+            library.delete(book.id)
+            library.deletePermanently(book.id)
+            file.delete()
+        }
+    }
+
+    @Test fun bundledLanguageIdentifierAndNativeAbiLoadWithoutModelDownload() = runBlocking {
+        val context = compose.activity
+        val translator = Translation.get(context)
+        val text = "Throughout the winter they returned to the library. Every morning the teacher " +
+            "opened the front door and invited the children inside to discover another story."
+        val doc = ReadingDocument(listOf(Section("One", text)))
+        assertEquals("en", translator.source("language-detection-test", 1, doc, TranslationSettings()))
+        val pages = TranslationPages(doc)
+        val request = TranslationRequest("language-detection-test", 1, 0,
+            TranslationSettings(enabled = true, target = "id"), ListeningOptions(), 0)
+        val unavailable = runCatching { translator.page(request, doc, pages) }.exceptionOrNull()
+        assertTrue(unavailable is TranslationUnavailable)
+        assertTrue(unavailable?.message.orEmpty().contains("Unduh model"))
+        val before = NativeTranslation.epoch()
+        NativeTranslation.cancel()
+        assertTrue(NativeTranslation.epoch() > before)
+    }
+
+    private fun waitForText(value: String) {
+        compose.waitUntil(30_000) { compose.onAllNodesWithText(value).fetchSemanticsNodes().isNotEmpty() }
+    }
+}

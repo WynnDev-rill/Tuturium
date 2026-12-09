@@ -58,6 +58,7 @@ fun ReaderMenuSheet(model: TuturiumModel, book: Book, index: Int, marked: Boolea
                 }
             }
             Spacer(Modifier.height(15.dp))
+            ReaderMenuAction(Icons.Rounded.Translate, "Terjemahan") { dismiss(); navigate("translation") }
             ReaderMenuAction(Icons.Rounded.Bookmark,
                 if (marked) "Hapus bookmark" else "Buat bookmark") {
                 model.toggleBookmark(index); dismiss()
