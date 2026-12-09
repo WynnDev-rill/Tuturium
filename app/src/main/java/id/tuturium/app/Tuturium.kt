@@ -153,11 +153,12 @@ fun Tuturium(model: TuturiumModel) {
             containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
-                if (model.reader == null && !model.showUpdate && tab in listOf("home", "library")) {
+                if (model.reader == null && !model.showUpdate && tab in listOf("home", "library", "books")) {
                     Column {
                         ModernNavigation(tab,
                             onHome = { tab = "home"; libraryFolder = null; model.importTargetFolder = null; model.refresh() },
                             onLibrary = { tab = "library"; model.refresh() },
+                            onBooks = { tab = "books" },
                             onAdd = { showAdd(if (tab == "library") libraryFolder else null) })
                     }
                 }
@@ -200,6 +201,7 @@ fun Tuturium(model: TuturiumModel) {
                         LibraryV2(model, playback, onAdd = { showAdd(it) }, folderRefresh = folderRefresh,
                             onFolderChanged = { libraryFolder = it })
                     }
+                    "books" -> BookCatalogScreen(visible = screen == target, showStatus = { model.status = it })
                     "profile" -> ModernProfile(
                         onBack = { tab = "home" },
                         onAccount = { tab = "account" },

@@ -323,7 +323,8 @@ fun ModernLibrary(model: TuturiumModel, playback: Playback, onFolder: () -> Unit
 }
 
 @Composable
-fun ModernNavigation(tab: String, onHome: () -> Unit, onLibrary: () -> Unit, onAdd: () -> Unit) {
+fun ModernNavigation(tab: String, onHome: () -> Unit, onLibrary: () -> Unit, onBooks: () -> Unit,
+    onAdd: () -> Unit) {
     // Scaffold does not apply window insets automatically to a custom bottomBar.
     // Keep the entire navigation, including its labels, above Android's 3-button bar.
     Surface(modifier = Modifier.fillMaxWidth().navigationBarsPadding(),
@@ -331,6 +332,7 @@ fun ModernNavigation(tab: String, onHome: () -> Unit, onLibrary: () -> Unit, onA
         Row(Modifier.fillMaxWidth().height(80.dp).padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceAround) {
             NavTab("Beranda", Icons.Rounded.Home, tab == "home", Modifier.weight(1f), onHome)
+            NavTab("Buku", Icons.Rounded.MenuBook, tab == "books", Modifier.weight(1f), onBooks)
             NavTab("Perpustakaan", Icons.Rounded.Description, tab == "library", Modifier.weight(1f), onLibrary)
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 Surface(onClick = onAdd, shape = CircleShape, color = Tile, modifier = Modifier.size(56.dp)) {

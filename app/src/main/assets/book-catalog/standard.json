@@ -1,0 +1,143 @@
+{
+  "books": [
+    {
+      "type": "book",
+      "title": "Pride and Prejudice",
+      "author": "Jane Austen",
+      "categories": [
+        "Klasik",
+        "Romansa"
+      ],
+      "summary": "Elizabeth Bennet menimbang prasangka dan perasaannya terhadap Mr. Darcy.",
+      "cover": "https://standardebooks.org/ebooks/jane-austen/pride-and-prejudice/cover.jpg",
+      "download": "https://standardebooks.org/ebooks/jane-austen/pride-and-prejudice/downloads/jane-austen_pride-and-prejudice.epub",
+      "mime": "application/epub+zip",
+      "coverAsset": "jane-austen_pride-and-prejudice.webp"
+    },
+    {
+      "type": "book",
+      "title": "Frankenstein",
+      "author": "Mary Shelley",
+      "categories": [
+        "Fiksi ilmiah",
+        "Horor"
+      ],
+      "summary": "Seorang ilmuwan menciptakan makhluk hidup dan menghadapi akibat ambisinya.",
+      "cover": "https://standardebooks.org/ebooks/mary-shelley/frankenstein/cover.jpg",
+      "download": "https://standardebooks.org/ebooks/mary-shelley/frankenstein/downloads/mary-shelley_frankenstein.epub",
+      "mime": "application/epub+zip",
+      "coverAsset": "mary-shelley_frankenstein.webp"
+    },
+    {
+      "type": "book",
+      "title": "Alice’s Adventures in Wonderland",
+      "author": "Lewis Carroll",
+      "categories": [
+        "Fantasi",
+        "Anak"
+      ],
+      "summary": "Alice mengikuti kelinci putih ke dunia yang penuh kejadian ganjil.",
+      "cover": "https://standardebooks.org/ebooks/lewis-carroll/alices-adventures-in-wonderland/cover.jpg",
+      "download": "https://standardebooks.org/ebooks/lewis-carroll/alices-adventures-in-wonderland/downloads/lewis-carroll_alices-adventures-in-wonderland.epub",
+      "mime": "application/epub+zip",
+      "coverAsset": "lewis-carroll_alices-adventures-in-wonderland.webp"
+    },
+    {
+      "type": "book",
+      "title": "The Adventures of Sherlock Holmes",
+      "author": "Arthur Conan Doyle",
+      "categories": [
+        "Klasik",
+        "Misteri"
+      ],
+      "summary": "Sherlock Holmes dan Dr. Watson menyelidiki serangkaian kasus di London.",
+      "cover": "https://standardebooks.org/ebooks/arthur-conan-doyle/the-adventures-of-sherlock-holmes/cover.jpg",
+      "download": "https://standardebooks.org/ebooks/arthur-conan-doyle/the-adventures-of-sherlock-holmes/downloads/arthur-conan-doyle_the-adventures-of-sherlock-holmes.epub",
+      "mime": "application/epub+zip",
+      "coverAsset": "arthur-conan-doyle_the-adventures-of-sherlock-holmes.webp"
+    },
+    {
+      "type": "book",
+      "title": "Dracula",
+      "author": "Bram Stoker",
+      "categories": [
+        "Klasik",
+        "Horor"
+      ],
+      "summary": "Surat dan catatan harian mengungkap kedatangan Count Dracula ke Inggris.",
+      "cover": "https://standardebooks.org/ebooks/bram-stoker/dracula/cover.jpg",
+      "download": "https://standardebooks.org/ebooks/bram-stoker/dracula/downloads/bram-stoker_dracula.epub",
+      "mime": "application/epub+zip",
+      "coverAsset": "bram-stoker_dracula.webp"
+    },
+    {
+      "type": "book",
+      "title": "A Christmas Carol",
+      "author": "Charles Dickens",
+      "categories": [
+        "Klasik",
+        "Fantasi"
+      ],
+      "summary": "Tiga roh menuntun Scrooge melewati masa lalu, kini, dan masa depan.",
+      "cover": "https://standardebooks.org/ebooks/charles-dickens/a-christmas-carol/cover.jpg",
+      "download": "https://standardebooks.org/ebooks/charles-dickens/a-christmas-carol/downloads/charles-dickens_a-christmas-carol.epub",
+      "mime": "application/epub+zip",
+      "coverAsset": "charles-dickens_a-christmas-carol.webp"
+    },
+    {
+      "type": "book",
+      "title": "The Time Machine",
+      "author": "H. G. Wells",
+      "categories": [
+        "Fiksi ilmiah",
+        "Petualangan"
+      ],
+      "summary": "Seorang penemu pergi jauh ke masa depan dan menemukan masyarakat yang tak terduga.",
+      "cover": "https://standardebooks.org/ebooks/h-g-wells/the-time-machine/cover.jpg",
+      "download": "https://standardebooks.org/ebooks/h-g-wells/the-time-machine/downloads/h-g-wells_the-time-machine.epub",
+      "mime": "application/epub+zip",
+      "coverAsset": "h-g-wells_the-time-machine.webp"
+    },
+    {
+      "type": "book",
+      "title": "The War of the Worlds",
+      "author": "H. G. Wells",
+      "categories": [
+        "Fiksi ilmiah"
+      ],
+      "summary": "Warga Inggris menghadapi invasi dari Mars.",
+      "cover": "https://standardebooks.org/ebooks/h-g-wells/the-war-of-the-worlds/cover.jpg",
+      "download": "https://standardebooks.org/ebooks/h-g-wells/the-war-of-the-worlds/downloads/h-g-wells_the-war-of-the-worlds.epub",
+      "mime": "application/epub+zip",
+      "coverAsset": "h-g-wells_the-war-of-the-worlds.webp"
+    },
+    {
+      "type": "book",
+      "title": "Treasure Island",
+      "author": "Robert Louis Stevenson",
+      "categories": [
+        "Klasik",
+        "Petualangan"
+      ],
+      "summary": "Jim Hawkins berlayar mencari harta karun setelah menemukan sebuah peta.",
+      "cover": "https://standardebooks.org/ebooks/robert-louis-stevenson/treasure-island/cover.jpg",
+      "download": "https://standardebooks.org/ebooks/robert-louis-stevenson/treasure-island/downloads/robert-louis-stevenson_treasure-island.epub",
+      "mime": "application/epub+zip",
+      "coverAsset": "robert-louis-stevenson_treasure-island.webp"
+    },
+    {
+      "type": "book",
+      "title": "The Picture of Dorian Gray",
+      "author": "Oscar Wilde",
+      "categories": [
+        "Klasik",
+        "Fantasi"
+      ],
+      "summary": "Sebuah potret menyimpan jejak pilihan hidup Dorian Gray.",
+      "cover": "https://standardebooks.org/ebooks/oscar-wilde/the-picture-of-dorian-gray/cover.jpg",
+      "download": "https://standardebooks.org/ebooks/oscar-wilde/the-picture-of-dorian-gray/downloads/oscar-wilde_the-picture-of-dorian-gray.epub",
+      "mime": "application/epub+zip",
+      "coverAsset": "oscar-wilde_the-picture-of-dorian-gray.webp"
+    }
+  ]
+}
