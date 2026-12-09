@@ -67,7 +67,10 @@ import kotlinx.coroutines.withContext
 internal fun BookCatalogScreen(visible: Boolean, onSources: () -> Unit, showStatus: (String) -> Unit) {
     val context = LocalContext.current
     val store = remember(context) { BookSources(context) }
-    val active = remember(store) { store.active() }
+    var activeSources by remember(store) { mutableStateOf(store.activeSources()) }
+    var chosenId by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(visible) { if (visible) activeSources = store.activeSources() }
+    val active = activeSources.firstOrNull { it.id == chosenId } ?: activeSources.firstOrNull()
     var pendingDownload by remember { mutableStateOf<BookCatalogEntry?>(null) }
 
     fun download(book: BookCatalogEntry) {
@@ -97,7 +100,17 @@ internal fun BookCatalogScreen(visible: Boolean, onSources: () -> Unit, showStat
                     TextButton(onClick = onSources) { Text("Buka pengaturan sumber buku") }
                 }
             }
-        } else key(active.id) {
+        } else {
+            if (activeSources.size > 1) Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                activeSources.forEach { source ->
+                    FilterChip(selected = active.id == source.id, onClick = { chosenId = source.id },
+                        label = { Text(source.name) })
+                }
+            }
+            key(active.id) {
             ActiveBookCatalog(active, store, visible,
                 onOpenSite = { url ->
                     if (runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.isFailure)
@@ -109,6 +122,7 @@ internal fun BookCatalogScreen(visible: Boolean, onSources: () -> Unit, showStat
                         storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                     } else download(book)
                 })
+            }
         }
     }
 }
@@ -120,7 +134,8 @@ internal fun BookSourcesSettings(onBack: () -> Unit, onManage: () -> Unit, onCat
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         ModernDetailHeader("Sumber buku", onBack)
         BookSourcesSettingRow(Icons.Rounded.Settings, "Kelola sumber",
-            store.active()?.let { "Aktif: ${it.name}" } ?: "Belum ada sumber aktif", onManage)
+            store.activeSources().let { if (it.isEmpty()) "Belum ada sumber aktif"
+                else if (it.size == 1) "Aktif: ${it.first().name}" else "${it.size} sumber aktif" }, onManage)
         BookSourcesSettingRow(Icons.Rounded.MenuBook, "Sumber katalog",
             "Pilih penyedia buku online", onCatalog)
     }
@@ -149,7 +164,7 @@ internal fun ManageBookSourcesScreen(catalog: Boolean, onBack: () -> Unit, showS
     val scope = rememberCoroutineScope()
     val store = remember(context) { BookSources(context) }
     var sources by remember(store) { mutableStateOf(store.managed()) }
-    var active by remember(store) { mutableStateOf(store.active()) }
+    var active by remember(store) { mutableStateOf(store.activeSources()) }
     var addingLink by rememberSaveable { mutableStateOf(false) }
     var link by rememberSaveable { mutableStateOf("") }
     var linkError by remember { mutableStateOf<String?>(null) }
@@ -171,7 +186,7 @@ internal fun ManageBookSourcesScreen(catalog: Boolean, onBack: () -> Unit, showS
                     readBookConnector(text)
                 }
                 saveSource(source)
-                showStatus("Sumber ditambahkan. Pilih tombol radio untuk mengaktifkannya.")
+                showStatus("Sumber ditambahkan. Centang sumber untuk mengaktifkannya.")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -185,7 +200,7 @@ internal fun ManageBookSourcesScreen(catalog: Boolean, onBack: () -> Unit, showS
         pool.filter { source ->
             (language == null || source.catalogLanguage() == language) &&
                 (source.name.contains(query.trim(), true) || source.url.contains(query.trim(), true))
-        }.sortedWith(compareBy<BookSource> { it.id != active?.id }.thenBy { it.name.lowercase(Locale.ROOT) })
+        }.sortedWith(compareBy<BookSource> { active.none { selected -> selected.id == it.id } }.thenBy { it.name.lowercase(Locale.ROOT) })
     }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 15.dp),
@@ -218,12 +233,23 @@ internal fun ManageBookSourcesScreen(catalog: Boolean, onBack: () -> Unit, showS
                     label = { Text(choice ?: "Semua") })
             }
         }
+        if (!catalog && sources.isNotEmpty()) Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("${active.size} dari ${sources.size} aktif", Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = {
+                store.setActiveSources(if (active.size == sources.size) emptyList() else sources)
+                active = store.activeSources()
+            }) { Text(if (active.size == sources.size) "Nonaktifkan semua" else "Aktifkan semua") }
+        }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 10.dp)) {
             if (visibleSources.isEmpty()) item {
                 Text("Sumber tidak ditemukan.", Modifier.padding(20.dp))
             }
             items(visibleSources, key = { it.id }) { source ->
-                val selected = active?.id == source.id
+                val selected = active.any { it.id == source.id }
                 ListItem(
                     headlineContent = { Text(source.name) },
                     supportingContent = {
@@ -236,28 +262,25 @@ internal fun ManageBookSourcesScreen(catalog: Boolean, onBack: () -> Unit, showS
                             if (!catalog) IconButton(onClick = {
                                 store.remove(source)
                                 sources = store.managed()
-                                active = store.active()
+                                active = store.activeSources()
                             }) { Icon(Icons.Rounded.Close, "Hapus sumber ${source.name}") }
                             if (catalog) {
                                 val added = sources.any { it.id == source.id }
                                 TextButton(enabled = !added, onClick = {
                                     store.install(source)
-                                    if (active == null) { store.select(source); active = source }
+                                    if (active.isEmpty()) { store.toggle(source); active = store.activeSources() }
                                     sources = store.managed()
                                 }) { Text(if (selected) "Aktif" else if (added) "Ditambahkan" else "Tambah") }
                             }
-                            else RadioButton(selected = selected, onClick = {
-                                store.select(source); active = source
-                            })
+                            else Checkbox(checked = selected, onCheckedChange = {
+                                store.toggle(source); active = store.activeSources()
+                            }, modifier = Modifier.semantics { contentDescription = "Aktifkan sumber ${source.name}" })
                         }
                     },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                 )
             }
-            if (!catalog && active != null) item {
-                TextButton(onClick = { store.select(null); active = null },
-                    modifier = Modifier.padding(start = 12.dp)) { Text("Nonaktifkan sumber") }
-            }
+ 
         }
     }
     if (addingLink) TuturiumDialog(onDismissRequest = { addingLink = false },
