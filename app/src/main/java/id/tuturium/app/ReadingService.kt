@@ -55,7 +55,10 @@ data class Playback(
     val effectiveSpeed: Float = 1f,
     val error: String? = null,
     val offset: Int = 0,
-    val narrationSpeed: Float? = null
+    val narrationSpeed: Float? = null,
+    val translationBlock: Int? = null,
+    val translationRange: IntRange? = null,
+    val translationStatus: String? = null
 )
 
 data class ReadingSettings(val voice: String?, val speed: Float, val pitch: Float, val volume: Float = 1f) {
@@ -154,6 +157,16 @@ class ReadingService : Service() {
     private var startupStage = "persiapan"
     private var normalSpeedRetryPass = -1
     private var document: ReadingDocument? = null
+    private val translator by lazy { Translation.get(this) }
+    private var translationBook: Book? = null
+    private var translationStamp = 0L
+    private var translationPaging: TranslationPages? = null
+    private var translated: TranslationCursor? = null
+    private var translationJob: Job? = null
+    private var translationOffset = 0
+    private var translationCheckpointAt = 0L
+    private var translationRangeAt = 0L
+    private var translationLookahead: Job? = null
     private var request = 0
     private var layoutReloadPending = false
     private var utterance = 0
@@ -207,7 +220,7 @@ class ReadingService : Service() {
         if (!ready) {
             initializationFailed = true
             if (current.loading && activeUtterance == null &&
-                OfflineCatalog.voice(ReadingSettings.read(this).voice) == null)
+                needsGoogleVoice())
                 fail("Mesin TTS Android tidak merespons.")
         }
     }
@@ -271,14 +284,18 @@ class ReadingService : Service() {
                         .onFailure { android.util.Log.w("TuturiumPlayback", "TTS audio attributes unavailable", it) }
                     tts?.setOnUtteranceProgressListener(listener)
                     if (current.loading && document != null &&
-                        OfflineCatalog.voice(ReadingSettings.read(this).voice) == null) startCurrent()
-                } else if (current.loading && OfflineCatalog.voice(ReadingSettings.read(this).voice) == null) {
+                        needsGoogleVoice()) startCurrent()
+                } else if (current.loading && needsGoogleVoice()) {
                     fail("Google TTS belum tersedia. Buka Pustaka Suara untuk memasangnya.")
                 }
             }
         }, GOOGLE_TTS_ENGINE)
         handler.postDelayed(initTimeout, 15_000)
     }
+
+    private fun needsGoogleVoice(): Boolean =
+        OfflineCatalog.voice(ReadingSettings.read(this).voice) == null ||
+            current.bookId?.let(translator::read)?.let { it.enabled && it.target != "id" } == true
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -331,6 +348,14 @@ class ReadingService : Service() {
                     startCurrent()
                 }
             }
+            TRANSLATION_CHANGED -> if (intent.getStringExtra("book") == current.bookId) {
+                val resume = current.playing || current.loading
+                stopUtterance()
+                current.bookId?.let(translator::clearCheckpoint)
+                translationOffset = 0
+                current = current.copy(playing = false, loading = resume, translationStatus = null)
+                if (resume) startCurrent() else publish()
+            }
             RELOAD_LAYOUT -> if (intent.getStringExtra("book") == current.bookId) reloadLayout()
             TIMER -> setTimer(intent.getIntExtra("minutes", 0))
         }
@@ -354,6 +379,9 @@ class ReadingService : Service() {
         automaticSpeed.reset()
         layoutReloadPending = false
         document = null
+        translationBook = null
+        translationPaging = null
+        translationOffset = 0
         captionIndex = -1
         readingCaption = null
         pipeline = null
@@ -362,13 +390,17 @@ class ReadingService : Service() {
         if (!promote()) return
         scope.launch {
             try {
-                val (book, content) = withContext(Dispatchers.IO) {
+                val (book, content, stamp) = withContext(Dispatchers.IO) {
                     val library = Library.get(this@ReadingService)
                     val book = library.book(id) ?: error("Dokumen sudah dihapus.")
-                    book to library.narrationDocument(id, ListeningOptions.read(this@ReadingService).skipEnabled)
+                    Triple(book, library.narrationDocument(id, ListeningOptions.read(this@ReadingService).skipEnabled),
+                        library.documentModifiedAt(id))
                 }
                 if (ticket != request) return@launch
                 document = content
+                translationBook = book
+                translationStamp = stamp
+                if (index >= 0 || book.position >= book.count) translator.clearCheckpoint(id)
                 val start = (if (index >= 0) index else book.position.takeIf { it < book.count } ?: 0)
                     .coerceIn(0, content.passes.lastIndex)
                 speechOffset = (if (offset >= 0) offset else if (start == book.position) book.wordOffset else 0)
@@ -398,14 +430,17 @@ class ReadingService : Service() {
     }
 
     private fun startCurrentInternal() {
-        if (offlineSession != null || layoutReloadPending) return
+        if (offlineSession != null || layoutReloadPending || translationJob?.isActive == true) return
         startupStage = "menyiapkan dokumen"
         val document = document ?: return
         if (current.index !in document.passes.indices) return
         startupStage = "layanan audio"
         if (!promote()) return
         val settings = ReadingSettings.read(this)
-        val offline = OfflineCatalog.voice(settings.voice)
+        val translation = current.bookId?.let(translator::read)?.takeIf { it.enabled }
+        val offline = OfflineCatalog.voice(settings.voice).takeIf {
+            translation == null || translation.target == "id"
+        }
         if (offline == null && initializationFailed) {
             fail("Google TTS belum siap. Buka Pustaka Suara dan periksa suara Indonesia.")
             return
@@ -419,8 +454,57 @@ class ReadingService : Service() {
         val options = ListeningOptions.read(this)
         automaticSpeed.configure(settings.speed, options.autoRamp)
         startupStage = "menyiapkan teks"
-        val prepared = preparePass(document, current.index, options)
-        val from = prepared.startAt(speechOffset)
+        if (translation != null) {
+            prepareTranslation(document, translation, settings, options, offline)
+        } else {
+            speakPrepared(document, settings, options, offline, preparePass(document, current.index, options))
+        }
+    }
+
+    private fun prepareTranslation(document: ReadingDocument, translation: TranslationSettings,
+        settings: ReadingSettings, options: ListeningOptions, offline: OfflineVoice?) {
+        val book = translationBook ?: return
+        val index = current.index
+        current = current.copy(playing = false, loading = true, range = null, translationRange = null,
+            translationStatus = "Menyiapkan halaman terjemahan…", error = null)
+        publish()
+        translationJob = scope.launch {
+            try {
+                val pages = translationPaging ?: translationPaging(this@ReadingService, book, document).also {
+                    translationPaging = it
+                }
+                val page = pages.page(index, speechOffset)
+                current = current.copy(translationStatus = "Menunggu terjemahan halaman ${page + 1}…")
+                publish()
+                val query = TranslationRequest(book.id, translationStamp, page, translation, options.translationFilters(),
+                    PdfMarginStore.read(this@ReadingService, book.id).hashCode())
+                val result = translator.page(query, document, pages, forAudio = true)
+                val block = result.blocks.firstOrNull { index in it.passes } ?: error("Halaman tidak ditemukan.")
+                val cursor = TranslationCursor(query, result, block)
+                translated = cursor
+                val offset = maxOf(translationOffset, translator.resume(cursor, index)).coerceAtMost(block.text.length)
+                translationOffset = offset
+                current = current.copy(translationBlock = block.passes.first, translationStatus = null)
+                translationJob = null
+                if (block.text.isBlank() || offset == block.text.length) {
+                    advanceTranslation(cursor, current.effectiveSpeed)
+                } else {
+                    val speech = PreparedSpeech(block.text, IntArray(block.text.length) { it })
+                    speakPrepared(document, settings, options, offline, speech)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                translationJob = null
+                fail((error as? TranslationUnavailable)?.message ?: "Terjemahan gagal. Ketuk putar untuk mencoba lagi.")
+            }
+        }
+    }
+
+    private fun speakPrepared(document: ReadingDocument, settings: ReadingSettings, options: ListeningOptions,
+        offline: OfflineVoice?, prepared: PreparedSpeech) {
+        val cursor = translated
+        val from = prepared.startAt(if (cursor == null) speechOffset else translationOffset)
         if (prepared.text.isBlank() || from < 0) {
             speechOffset = 0
             if (current.index < current.total - 1) {
@@ -437,32 +521,46 @@ class ReadingService : Service() {
         startupStage = "memilih suara Indonesia"
         if (offline == null) {
             val engine = tts ?: return
-            if (cachedVoices.isEmpty() || (settings.voice != null &&
-                    cachedVoices.none { it.name == settings.voice })) {
-                cachedVoices = engine.indonesianCandidates()
-            }
-            val choice = resolveIndonesianVoice(cachedVoices, settings.voice)
-            val defaultVoice = if (settings.voice == null && !options.matchLanguage) {
-                val language = java.util.Locale.getDefault().language
-                engine.voice?.takeIf { it.locale.language == language && !it.isNetworkConnectionRequired }
-                    ?: engine.availableVoices().firstOrNull {
-                        it.locale.language == language && !it.isNetworkConnectionRequired
-                    }
-            } else null
-            val name = defaultVoice?.name ?: choice?.name
-            if (name == null) {
-                fail("Google TTS tidak menyediakan suara Indonesia. Periksa Pustaka Suara.")
-                return
-            }
-            if (appliedVoiceName != name) {
-                val activated = if (defaultVoice != null) {
-                    runCatching { engine.setVoice(defaultVoice) == TextToSpeech.SUCCESS }.getOrDefault(false)
-                } else engine.activateIndonesianVoice(checkNotNull(choice))
-                if (!activated) {
-                    fail("Suara tidak dapat dipakai. Periksa data Google TTS.")
+            if (cursor != null) {
+                val language = cursor.request.settings.target
+                val voices = engine.offlineVoices().filter {
+                    it.locale.language == language || language == "id" && isIndonesian(it.locale.language)
+                }
+                val voice = voices.firstOrNull { it.name == settings.voice } ?: voices.firstOrNull()
+                if (voice == null || appliedVoiceName != voice.name &&
+                    runCatching { engine.setVoice(voice) }.getOrNull() != TextToSpeech.SUCCESS) {
+                    fail("Suara ${translator.name(language)} offline belum tersedia di Google TTS.")
                     return
                 }
-                appliedVoiceName = name
+                appliedVoiceName = voice.name
+            } else {
+                if (cachedVoices.isEmpty() || (settings.voice != null &&
+                        cachedVoices.none { it.name == settings.voice })) {
+                    cachedVoices = engine.indonesianCandidates()
+                }
+                val choice = resolveIndonesianVoice(cachedVoices, settings.voice)
+                val defaultVoice = if (settings.voice == null && !options.matchLanguage) {
+                    val language = java.util.Locale.getDefault().language
+                    engine.voice?.takeIf { it.locale.language == language && !it.isNetworkConnectionRequired }
+                        ?: engine.availableVoices().firstOrNull {
+                            it.locale.language == language && !it.isNetworkConnectionRequired
+                        }
+                } else null
+                val name = defaultVoice?.name ?: choice?.name
+                if (name == null) {
+                    fail("Google TTS tidak menyediakan suara Indonesia. Periksa Pustaka Suara.")
+                    return
+                }
+                if (appliedVoiceName != name) {
+                    val activated = if (defaultVoice != null) {
+                        runCatching { engine.setVoice(defaultVoice) == TextToSpeech.SUCCESS }.getOrDefault(false)
+                    } else engine.activateIndonesianVoice(checkNotNull(choice))
+                    if (!activated) {
+                        fail("Suara tidak dapat dipakai. Periksa data Google TTS.")
+                        return
+                    }
+                    appliedVoiceName = name
+                }
             }
         }
         // Unlike preview, the reader owns audio focus, a media notification and
@@ -508,7 +606,8 @@ class ReadingService : Service() {
             .getOrDefault(1f)
         runCatching { engine.setPitch(settings.pitch) }
             .onFailure { android.util.Log.w("TuturiumPlayback", "Set TTS pitch failed", it) }
-        googlePaceProfile = PaceProfile.forPlayback(settings, options, usableSpeed)
+        googlePaceProfile = if (cursor == null) PaceProfile.forPlayback(settings, options, usableSpeed)
+            else PaceProfile("translation:${cursor.request.settings.target}:$appliedVoiceName:$usableSpeed")
         current = current.copy(playing = false, loading = true, completed = false,
             effectiveSpeed = usableSpeed, narrationSpeed = automaticSpeed.rate, range = null, error = null)
         enqueueGoogleSegment(engine, settings.volume)
@@ -551,6 +650,63 @@ class ReadingService : Service() {
         return checkNotNull(pipeline).prepare(index)
     }
 
+    private fun prefetchTranslation() {
+        val cursor = translated ?: return
+        val pages = translationPaging ?: return
+        val next = pages.next(cursor.request.page) ?: return
+        val profile = googlePaceProfile ?: return
+        val words = countDocumentWords(cursor.block.text.drop(translationOffset)) +
+            cursor.page.blocks.asSequence().filter { it.passes.first > cursor.block.passes.last }
+                .sumOf { countDocumentWords(it.text) }
+        val elapsed = (SystemClock.elapsedRealtime() - translationRangeAt).coerceAtLeast(0L)
+        val remaining = words * ReadingPace.millisPerWord(this, profile) /
+            current.effectiveSpeed.coerceAtLeast(.5f) - elapsed
+        document?.let { translator.prefetch(cursor.request.copy(page = next), it, pages, remaining) }
+    }
+
+    private fun monitorTranslationRunway() {
+        if (translated == null) return
+        translationRangeAt = SystemClock.elapsedRealtime()
+        prefetchTranslation()
+        if (translationLookahead?.isActive == true) return
+        translationLookahead = scope.launch {
+            while (translated != null && current.playing) {
+                kotlinx.coroutines.delay(900)
+                if (current.playing) prefetchTranslation()
+            }
+        }
+    }
+
+    private fun advanceTranslation(cursor: TranslationCursor, speed: Float, utteranceId: String? = null) {
+        val next = if (cursor.block === cursor.page.blocks.last())
+            translationPaging?.let { pages -> pages.next(cursor.request.page)?.let(pages::firstWord) }
+                ?: WordSelection(cursor.block.passes.last + 1, 0)
+            else WordSelection(cursor.block.passes.last + 1, 0)
+        val finished = current.index
+        translationOffset = cursor.block.text.length
+        translator.checkpoint(cursor, finished, translationOffset)
+        current = current.copy(translationRange = null)
+        val advance = Runnable {
+            if (current.index != finished || translated !== cursor ||
+                utteranceId != null && activeUtterance != utteranceId) return@Runnable
+            translated = null
+            translationOffset = 0
+            if (next.passIndex >= current.total) {
+                completeBook()
+                return@Runnable
+            }
+            speechOffset = next.offset
+            normalSpeedRetryPass = -1
+            current = current.copy(index = next.passIndex, offset = next.offset, range = null, translationBlock = null)
+            persist(next.passIndex, next.offset)
+            startCurrent()
+        }
+        val extra = if (cursor.block.text.isBlank() || utteranceId == null) 0 else document
+            ?.pauseAfter(cursor.block.passes.last, ListeningOptions.read(this))?.extraMs ?: 0
+        if (extra > 0) handler.postDelayed(advance, (extra / speed.coerceAtLeast(.5f)).toLong())
+        else handler.post(advance)
+    }
+
     private fun reloadLayout() {
         val id = current.bookId ?: return
         if (document == null) return
@@ -559,6 +715,7 @@ class ReadingService : Service() {
         stopUtterance()
         val ticket = ++request
         layoutReloadPending = true
+        translationOffset = 0
         current = current.copy(playing = false, loading = resume)
         scope.launch {
             try {
@@ -570,6 +727,7 @@ class ReadingService : Service() {
                 document = updated
                 layoutReloadPending = false
                 pipeline = null
+                translationPaging = null
                 if (current.loading) startCurrent()
                 else if (!current.completed) seek(current.index, keepPlaying = false, offset = speechOffset)
             } catch (error: CancellationException) {
@@ -600,17 +758,28 @@ class ReadingService : Service() {
         val paceProfile = PaceProfile.forPlayback(settings, options, 1f)
         val first = initial.from(offset)
         val passagesPipeline = NarrationPipeline(document, options)
+        val cursor = translated
         val passages = sequence {
-            val initialPause = document.pauseAfter(startIndex, options)
+            val initialPause = document.pauseAfter(cursor?.block?.passes?.last ?: startIndex, options)
             yield(OfflinePass(startIndex, first, initialPause.totalMs, initialPause.extraMs))
-            for (index in startIndex + 1 until document.passes.size) {
-                val speech = passagesPipeline.prepare(index)
-                if (speech.text.isNotBlank()) {
-                    val pause = document.pauseAfter(index, options)
-                    yield(OfflinePass(index, speech, pause.totalMs, pause.extraMs))
+            if (cursor == null) {
+                for (index in startIndex + 1 until document.passes.size) {
+                    val speech = passagesPipeline.prepare(index)
+                    if (speech.text.isNotBlank()) {
+                        val pause = document.pauseAfter(index, options)
+                        yield(OfflinePass(index, speech, pause.totalMs, pause.extraMs))
+                    }
+                }
+            } else {
+                for (block in cursor.page.blocks) {
+                    if (block.passes.first <= cursor.block.passes.last || block.text.isBlank()) continue
+                    val pause = document.pauseAfter(block.passes.last, options)
+                    val speech = PreparedSpeech(block.text, IntArray(block.text.length) { it })
+                    yield(OfflinePass(block.passes.first, speech, pause.totalMs, pause.extraMs))
                 }
             }
         }
+        if (cursor != null) googlePaceProfile = paceProfile
         val speed = automaticSpeed.rate
         current = current.copy(playing = false, loading = true, completed = false,
             effectiveSpeed = speed, narrationSpeed = speed, range = null, error = null)
@@ -618,8 +787,19 @@ class ReadingService : Service() {
         publish()
         offlineAudio.play(scope, voice, passages, speed, settings.pitch, volume = settings.volume,
             onPass = { pass ->
-                speechOffset = pass.speech.offsets.first()
-                current = current.copy(index = pass.index, offset = speechOffset, range = null)
+                if (cursor == null) {
+                    speechOffset = pass.speech.offsets.first()
+                    current = current.copy(index = pass.index, offset = speechOffset, range = null)
+                } else {
+                    val block = cursor.page.blocks.first { pass.index in it.passes }
+                    translated = cursor.copy(block = block)
+                    translationOffset = pass.speech.offsets.first()
+                    translationRangeAt = SystemClock.elapsedRealtime()
+                    if (pass.index != current.index) speechOffset = 0
+                    current = current.copy(index = pass.index, offset = speechOffset, range = null,
+                        translationBlock = block.passes.first, translationRange = null)
+                    translated?.let { translator.checkpoint(it, current.index, translationOffset) }
+                }
                 setCaptionSpeech(pass.index, pass.speech)
                 refreshMediaCaption()
                 applyOfflineRate(session)
@@ -635,19 +815,37 @@ class ReadingService : Service() {
                 positionWrites.launch { ListeningStats.recordUtterance(context, words, rate) }
             },
             onRange = { range ->
-                current = current.copy(range = range, offset = range.first)
+                if (cursor == null) current = current.copy(range = range, offset = range.first)
+                else {
+                    translationOffset = range.first
+                    translationRangeAt = SystemClock.elapsedRealtime()
+                    current = current.copy(translationRange = range)
+                }
                 refreshMediaCaption()
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastCheckpoint >= 2_000L) {
                     lastCheckpoint = now
-                    persist(current.index, range.first)
+                    val activeTranslation = translated
+                    if (activeTranslation == null) persist(current.index, range.first)
+                    else {
+                        translator.checkpoint(activeTranslation, current.index, translationOffset)
+                        prefetchTranslation()
+                    }
                 }
             },
             onRendering = { rendering ->
                 current = current.copy(playing = rendering, loading = !rendering)
                 publish()
+                if (rendering) monitorTranslationRunway()
             },
-            onDone = { offlineSession = null; completeBook() },
+            onDone = {
+                offlineSession = null
+                val activeTranslation = translated
+                if (activeTranslation == null) completeBook()
+                else advanceTranslation(activeTranslation.copy(
+                    block = activeTranslation.page.blocks.last()
+                ).also { translated = it }, current.effectiveSpeed)
+            },
             onError = { fail("Suara Supertonic gagal: " + it.message.orEmpty()) }
         )
     }
@@ -657,10 +855,13 @@ class ReadingService : Service() {
         val next = index.coerceIn(0, current.total - 1)
         val active = keepPlaying && (current.playing || current.loading)
         stopUtterance()
+        current.bookId?.let(translator::clearCheckpoint)
+        translationOffset = 0
         normalSpeedRetryPass = -1
         speechOffset = offset.coerceIn(0,
             (document?.passes?.getOrNull(next)?.text?.lastIndex ?: 0).coerceAtLeast(0))
-        current = current.copy(index = next, offset = speechOffset, completed = false, range = null, error = null)
+        current = current.copy(index = next, offset = speechOffset, completed = false, range = null,
+            translationStatus = null, error = null)
         persist(next, speechOffset)
         if (active) startCurrent() else {
             document?.let { doc ->
@@ -684,6 +885,7 @@ class ReadingService : Service() {
                 if (utteranceId != null && utteranceId == activeUtterance) {
                     current = current.copy(playing = true, loading = false)
                     publish()
+                    monitorTranslationRunway()
                 }
             }
         }
@@ -694,6 +896,19 @@ class ReadingService : Service() {
                     val mappedStart = activePrepared.offsets.getOrNull(preparedStart + start)
                     val mappedEnd = activePrepared.ends.getOrNull(preparedStart + end - 1)
                     if (mappedStart != null && mappedEnd != null) {
+                        translated?.let { cursor ->
+                            translationOffset = mappedStart
+                            translationRangeAt = SystemClock.elapsedRealtime()
+                            current = current.copy(translationRange = mappedStart..mappedEnd)
+                            refreshMediaCaption()
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - translationCheckpointAt >= 1_000L) {
+                                translationCheckpointAt = now
+                                translator.checkpoint(cursor, current.index, translationOffset)
+                                prefetchTranslation()
+                            }
+                            return@post
+                        }
                         current = current.copy(range = mappedStart..mappedEnd, offset = mappedStart)
                         refreshMediaCaption()
                         val now = SystemClock.elapsedRealtime()
@@ -723,10 +938,21 @@ class ReadingService : Service() {
                     .onFailure { android.util.Log.w("TuturiumPlayback", "Release wakelock failed", it) }
                 if (preparedEnd < activePrepared.text.length) {
                     preparedStart = preparedEnd
+                    translated?.let { cursor ->
+                        translationOffset = preparedStart
+                        translator.checkpoint(cursor, current.index, translationOffset)
+                        current = current.copy(translationRange = null)
+                        tts?.let { enqueueGoogleSegment(it, ReadingSettings.read(this@ReadingService).volume) }
+                        return@post
+                    }
                     speechOffset = activePrepared.offsets[preparedStart]
                     current = current.copy(range = null, offset = speechOffset)
                     persist(current.index, speechOffset)
                     tts?.let { enqueueGoogleSegment(it, ReadingSettings.read(this@ReadingService).volume) }
+                    return@post
+                }
+                translated?.let {
+                    advanceTranslation(it, speed, utteranceId)
                     return@post
                 }
                 if (current.index + 1 < current.total) {
@@ -761,6 +987,9 @@ class ReadingService : Service() {
 
     private fun completeBook() {
         persist(current.total)
+        translated = null
+        current.bookId?.let(translator::clearCheckpoint)
+        translationOffset = 0
         normalSpeedRetryPass = -1
         speechOffset = 0
         current = current.copy(index = 0, offset = 0, completed = true, range = null)
@@ -851,6 +1080,14 @@ class ReadingService : Service() {
     }
 
     private fun stopUtterance() {
+        translated?.let { translator.checkpoint(it, current.index, translationOffset) }
+        translator.releaseAudio()
+        translationJob?.cancel()
+        translationJob = null
+        translationLookahead?.cancel()
+        translationLookahead = null
+        translated = null
+        current = current.copy(translationBlock = null, translationRange = null, translationStatus = null)
         activeUtterance = null
         utteranceAudio.reset(null)
         googlePaceProfile = null
@@ -912,9 +1149,9 @@ class ReadingService : Service() {
     private fun mediaCaptionText(): String {
         if (current.completed) return "Bacaan selesai"
         if (captionIndex == current.index) {
-            readingCaption?.at(current.offset)?.takeIf { it.isNotBlank() }?.let { return it }
+            readingCaption?.at(if (translated != null) translationOffset else current.offset)?.takeIf { it.isNotBlank() }?.let { return it }
         }
-        return if (current.loading) "Menyiapkan suara"
+        return if (current.loading) current.translationStatus ?: "Menyiapkan suara"
             else if (current.total > 0) "Bagian ${current.index + 1} dari ${current.total}"
             else "Pemutar dokumen"
     }
@@ -1020,6 +1257,7 @@ class ReadingService : Service() {
         const val SEEK = "SEEK"
         const val TIMER = "TIMER"
         const val SETTINGS = "SETTINGS"
+        internal const val TRANSLATION_CHANGED = "TRANSLATION_CHANGED"
         internal const val RELOAD_LAYOUT = "RELOAD_LAYOUT"
         internal const val RESET_SPEED_RAMP = "RESET_SPEED_RAMP"
         const val VOLUME = "VOLUME"
@@ -1029,7 +1267,7 @@ class ReadingService : Service() {
         private val positionWrites = CoroutineScope(SupervisorJob() + positionDispatcher)
         private val mutable = MutableStateFlow(Playback())
         val state = mutable.asStateFlow()
-        val chromeState = state.map { it.copy(range = null, timerUntil = 0L, effectiveSpeed = 1f) }.distinctUntilChanged()
+        val chromeState = state.map { it.copy(range = null, translationRange = null, timerUntil = 0L, effectiveSpeed = 1f) }.distinctUntilChanged()
 
         fun command(context: Context, action: String, book: String? = null,
             index: Int = -1, minutes: Int = 0, offset: Int = -1): Boolean {

@@ -1,3 +1,9 @@
+## Tuturium 1.3.33
+
+- **Terjemahan** di menu pembaca mendeteksi bahasa sumber dan memakai TranslateGemma 4B yang diunduh sekali. Model berjalan di perangkat.
+- PDF dan Teks berbagi hasil per halaman. Narasi memakai suara offline bahasa tujuan dan menunggu bila halaman berikutnya belum siap.
+- Pemetaan halaman DOCX mengikuti posisi kata pada PDF pratinjau, termasuk ketika satu kalimat terbagi pada dua halaman.
+
 ## Tuturium 1.3.32
 
 - Sorotan PDF mengikuti baris dan menjaga kontras huruf. Kata aktif punya garis bawah bergerak.

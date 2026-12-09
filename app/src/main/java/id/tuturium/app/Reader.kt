@@ -145,7 +145,7 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
     }
     val pdfSource = originalPdf ?: docxPreview?.file
     val hasPdfTab = originalPdf != null || canPreviewDocx
-    var visiblePdfPage by remember(book.id) { mutableIntStateOf(0) }
+    var visiblePdfPage by remember(book.id) { mutableIntStateOf(-1) }
     val active = playback.bookId == book.id && playback.total > 0
     val readingIndex = if (active) {
         if (playback.completed) document.passes.size else playback.index
@@ -169,7 +169,76 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
     var preview by remember { mutableStateOf<Float?>(null) }
     var clock by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     val marked = model.bookmarks.any { it.index == current }
-    val offlineVoice = OfflineCatalog.voice(model.settings.voice)
+    val translator = remember(context) { Translation.get(context) }
+    val translationRevision by translator.changes.collectAsStateWithLifecycle()
+    val translationModel by translator.model.state.collectAsStateWithLifecycle()
+    val translationSettings = remember(book.id, translationRevision) { translator.read(book.id) }
+    val translationEnabled = translationSettings.enabled
+    val translationStamp = remember(book.id, document) { Library.get(context).documentModifiedAt(book.id) }
+    var paging by remember(book.id, document) { mutableStateOf<TranslationPages?>(null) }
+    var translationSource by remember(book.id, document, translationSettings.sourceOverride) { mutableStateOf<String?>(null) }
+    var detectingSource by remember(book.id, document, translationSettings.sourceOverride) { mutableStateOf(false) }
+    var translationIssue by remember(book.id, document, translationSettings.sourceOverride) { mutableStateOf<String?>(null) }
+    LaunchedEffect(book.id, document, translationEnabled, translationSettings.sourceOverride) {
+        if (!translationEnabled) return@LaunchedEffect
+        translationIssue = null
+        detectingSource = true
+        try {
+            translationSource = translator.source(book.id, translationStamp, document, translationSettings)
+            paging = translationPaging(context, book, document, docxPreview)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            translationIssue = "Halaman terjemahan tidak dapat disiapkan."
+        } finally { detectingSource = false }
+    }
+    DisposableEffect(visible, book.id, translationEnabled) {
+        onDispose { if (visible && translationEnabled) translator.releaseViewport(book.id) }
+    }
+    val audioOwnsPage = isPlaying || isLoading
+    val page = paging?.let { pages ->
+        if (!audioOwnsPage && visiblePdfPage >= 0) visiblePdfPage else pages.page(current, if (active) playback.offset else model.positionOffset)
+    } ?: 0
+    val marginKey = remember(book.id, model.pdfLayoutRevision) { PdfMarginStore.read(context, book.id).hashCode() }
+    val translationRequest = TranslationRequest(book.id, translationStamp, page, translationSettings,
+        model.listeningOptions.translationFilters(), marginKey)
+    var translatedPage by remember(translationRequest, translationModel.digest, translationRevision) {
+        mutableStateOf<TranslatedPage?>(null)
+    }
+    var translationMessage by remember(translationRequest, translationModel.digest, translationRevision) {
+        mutableStateOf<String?>(null)
+    }
+    var retryTranslation by remember { mutableIntStateOf(0) }
+    LaunchedEffect(visible, paging, translationRequest, translationModel.digest, translationRevision,
+        retryTranslation, audioOwnsPage) {
+        val pages = paging ?: return@LaunchedEffect
+        if (!visible || !translationEnabled) return@LaunchedEffect
+        translationMessage = null
+        try {
+            if (!audioOwnsPage) delay(180)
+            translatedPage = translator.page(translationRequest, document, pages)
+            if (!audioOwnsPage) {
+                delay(300)
+                pages.next(page)?.let { translator.prefetch(translationRequest.copy(page = it), document, pages, 0.0) }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            translationMessage = (error as? TranslationUnavailable)?.message
+                ?: "Terjemahan gagal. Coba lagi."
+        }
+    }
+    val translatedBlock = translatedPage?.blocks?.firstOrNull { current in it.passes }
+        ?: translatedPage?.blocks?.firstOrNull { it.text.isNotBlank() }
+    var translatedOverlayFits by remember(page, translatedBlock) { mutableStateOf(false) }
+    val waitingTranslation = translationIssue ?: translationMessage ?: playback.translationStatus.takeIf { active }
+    fun changeTranslation(value: TranslationSettings) {
+        if (translationSettings != value) {
+            translator.write(book.id, value)
+            if (active) ReadingService.command(context, ReadingService.TRANSLATION_CHANGED, book.id)
+        }
+    }
+    val offlineVoice = OfflineCatalog.voice(model.settings.voice).takeUnless { translationEnabled }
     LaunchedEffect(visible, book.id, offlineVoice?.id, current, isPlaying, isLoading, model.listeningOptions,
         model.pdfLayoutRevision,
         model.settings.speed) {
@@ -237,11 +306,12 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
             if (jump == current) jump = -1
         }
     }
-    fun seek(index: Int) {
+    fun seek(index: Int, offset: Int = 0) {
         val target = index.coerceIn(0, document.passes.lastIndex)
         jump = target
+        if (translationEnabled) visiblePdfPage = -1
         manualBrowsing = false
-        model.seek(target)
+        model.seek(target, offset)
         panel = null
     }
 
@@ -273,14 +343,32 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                     ?: document.pdfPageForPass(current), model.follow,
                     reading = isPlaying || isLoading, hasReadingPosition = active || book.position > 0 || book.wordOffset > 0 || current > 0, firstPassByPage = pdfPasses,
                     passesByPage = pdfWords, currentPass = current,
-                    spokenRange = if (active) playback.range else if (current == book.position)
+                    spokenRange = if (translationEnabled) null else if (active) playback.range else if (current == book.position)
                         book.wordOffset..book.wordOffset else null,
                     highlightSentence = model.readerHighlightSentence,
                     highlightColor = readerCursorColor(model.readerHighlight, pageColors.primary),
                     darkPage = darkPage,
                     onReadWord = { model.playFromWord(book, it) },
-                    onVisiblePage = { visiblePdfPage = it }, docxPreview = docxPreview,
-                    activePassText = document.passes.getOrNull(current)?.text.takeIf { docxPreview != null })
+                    onVisiblePage = { visiblePdfPage = it },
+                    docxPreview = docxPreview,
+                    activePassText = document.passes.getOrNull(current)?.text.takeIf { docxPreview != null },
+                    translationPage = page.takeIf { translationEnabled },
+                    translationBlock = translatedBlock,
+                    onTranslationOverlay = { translatedOverlayFits = it })
+            }
+            if (translationEnabled) {
+                if (!translatedOverlayFits || translatedBlock == null) {
+                    Surface(tonalElevation = 3.dp) {
+                        TranslationPageContent(translatedPage, page, waitingTranslation,
+                            translatedPage == null && waitingTranslation == null,
+                            current, null, model.follow, MaterialTheme.colorScheme.primary,
+                            model.fontSize.coerceIn(16f, 28f), Modifier.heightIn(max = 230.dp), compact = true,
+                            onRead = { model.playFromWord(book, it) })
+                    }
+                } else {
+                    TextButton(onClick = { showPdf = false }) { Text("Buka seluruh terjemahan di mode Teks") }
+                }
+                if (translationMessage != null) TextButton(onClick = { retryTranslation++ }) { Text("Coba lagi") }
             }
         } else if (showPdf && canPreviewDocx) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -289,6 +377,21 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                     Text("Menyiapkan halaman PDF…")
                 }
             }
+        } else if (translationEnabled && !searchOpen) {
+            val pages = paging
+            val prior = pages?.ranges?.keys?.lastOrNull { it < page }
+            val next = pages?.next(page)
+            TranslationPageContent(translatedPage, page, waitingTranslation,
+                translatedPage == null && waitingTranslation == null, current,
+                playback.translationRange.takeIf { active &&
+                    playback.translationBlock == translatedBlock?.passes?.first }, model.follow,
+                readerCursorColor(model.readerHighlight, MaterialTheme.colorScheme.primary),
+                model.fontSize.coerceIn(16f, 34f), Modifier.weight(1f).padding(top = if (hasPdfTab) 34.dp else 0.dp), onRead = {
+                    model.playFromWord(book, it)
+                }, typeface = readerTypeface(model.readerFont), bold = model.readerBold,
+                previous = prior?.let { number -> { pages.firstWord(number)?.let { seek(it.passIndex, it.offset) }; Unit } },
+                next = next?.let { number -> { pages.firstWord(number)?.let { seek(it.passIndex, it.offset) }; Unit } })
+            if (translationMessage != null) TextButton(onClick = { retryTranslation++ }) { Text("Coba lagi") }
         } else {
         val scheme = pageColors
         val warm = model.readerPreset == "warm"
@@ -560,7 +663,7 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
         }, { panel = null })
         else ReaderPlaybackBar(model, book, document, playback, current, isPlaying, isLoading,
             timePosition,
-            speedPanel = { panel = "speed" }, voicePanel = { panel = "voices" }, seek = ::seek)
+            speedPanel = { panel = "speed" }, voicePanel = { panel = "voices" }, seek = { seek(it) })
     }
 
     when (panel.takeIf { visible }) {
@@ -585,11 +688,15 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                 panel = it
             })
         "pdfMargins" -> if (showPdf && originalPdf != null) {
-            PdfMarginSheet(originalPdf, visiblePdfPage, model.pdfMargins(book), dismiss = { panel = null }) {
+            PdfMarginSheet(originalPdf, visiblePdfPage.coerceAtLeast(0), model.pdfMargins(book), dismiss = { panel = null }) {
                 model.savePdfMargins(book, it)
                 panel = null
             }
         }
+        "translation" -> ReaderTranslationSheet(translator, translationSettings,
+            translatedPage?.source ?: translationSource, detectingSource, ::changeTranslation, onDelete = {
+                if (active) ReadingService.command(context, ReadingService.TRANSLATION_CHANGED, book.id)
+            }, dismiss = { panel = null })
         "voices" -> ReaderVoiceSheet(model) { panel = null }
         "timer" -> ReaderTimerSheet(playback) { panel = null }
         "speed" -> SpeedControlSheet(model, playback, book, timePosition) { panel = null }

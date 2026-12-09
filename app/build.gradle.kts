@@ -30,13 +30,20 @@ val fetchSherpa = tasks.register("fetchSherpaRuntime") {
 android {
     namespace = "id.tuturium.app"
     compileSdk = 35
+    ndkVersion = "27.2.12479018"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
     defaultConfig {
         applicationId = "id.tuturium.app"
         resourceConfigurations += listOf("en", "id")
         minSdk = 26
         targetSdk = 35
-        versionCode = 10332
-        versionName = "1.3.32"
+        versionCode = 10333
+        versionName = "1.3.33"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Client IDs are public identifiers, not OAuth client secrets.
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID",
@@ -51,6 +58,9 @@ android {
         }
     }
     buildTypes {
+        debug {
+            ndk { abiFilters.addAll(setOf("arm64-v8a", "x86_64")) }
+        }
         release {
             // This personal release targets 64-bit ARM devices; the debug APK remains
             // universal for emulator coverage. OCR quality/models stay unchanged.
@@ -101,6 +111,7 @@ dependencies {
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("org.jsoup:jsoup:1.19.1")
     implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.google.mlkit:language-id:17.0.6")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")

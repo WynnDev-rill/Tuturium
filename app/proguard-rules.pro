@@ -20,3 +20,6 @@
 -dontwarn com.github.luben.zstd.**
 -dontwarn org.tukaani.xz.**
 -dontwarn org.brotli.dec.**
+
+# JNI method names are referenced by the translation runtime.
+-keep class id.tuturium.app.NativeTranslation { native <methods>; }

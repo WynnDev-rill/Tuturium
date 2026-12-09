@@ -66,6 +66,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
@@ -82,7 +85,9 @@ internal fun OriginalPdfPages(
     firstPassByPage: Map<Int, Int>, passesByPage: Map<Int, List<IndexedValue<Pass>>>,
     currentPass: Int, spokenRange: IntRange?, highlightSentence: Boolean, highlightColor: Color, darkPage: Boolean,
     onReadWord: (WordSelection) -> Unit, onVisiblePage: (Int) -> Unit = {},
-    docxPreview: DocxPagePreview? = null, activePassText: String? = null
+    docxPreview: DocxPagePreview? = null, activePassText: String? = null,
+    translationPage: Int? = null, translationBlock: TranslationBlock? = null,
+    onTranslationOverlay: (Boolean) -> Unit = {}
 ) {
     val session = remember(source.path) { PdfPageSession(source) }
     DisposableEffect(session) {
@@ -246,6 +251,8 @@ internal fun OriginalPdfPages(
                 PdfPageImage(session, source, index, passesByPage[index].orEmpty(), onReadWord,
                     currentPass, spokenRange, highlightSentence, highlightColor, darkPage,
                     viewportWidth, zoom, renderWidth, { horizontalOffset }, docxPreview,
+                    translationBlock = translationBlock.takeIf { translationPage == index },
+                    onTranslationOverlay = { fits -> if (translationPage == index) onTranslationOverlay(fits) },
                     onActiveBand = { band -> if (index == target) activeBand = band }, onRead = pass
                     ?.takeUnless { reading && index == target }
                     ?.let { start ->
@@ -347,7 +354,9 @@ private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
     passes: List<IndexedValue<Pass>>, onReadWord: (WordSelection) -> Unit,
     currentPass: Int, spokenRange: IntRange?, highlightSentence: Boolean, highlightColor: Color, dark: Boolean,
     viewportWidth: Int, zoom: Float, renderWidth: Int, horizontalOffset: () -> Float,
-    docxPreview: DocxPagePreview?, onActiveBand: (Pair<Float, Float>?) -> Unit, onRead: (() -> Unit)?) {
+    docxPreview: DocxPagePreview?,
+    translationBlock: TranslationBlock?, onTranslationOverlay: (Boolean) -> Unit,
+    onActiveBand: (Pair<Float, Float>?) -> Unit, onRead: (() -> Unit)?) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val read by rememberUpdatedState(onReadWord)
@@ -430,8 +439,13 @@ private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
                 val hits = remember(layer, ocrLayer) {
                     (layer.orEmpty() + ocrLayer.orEmpty()).distinctBy { it.selection ?: it }
                 }
-                val sentence = remember(hits, currentPass, highlightSentence) {
-                    if (highlightSentence) pdfSentenceHighlightHits(hits, currentPass) else emptyList()
+                val paragraph = remember(hits, translationBlock) {
+                    val source = translationBlock ?: return@remember emptyList()
+                    hits.filter { hit -> hit.selection?.let(source::contains) == true }
+                }
+                val sentence = remember(hits, currentPass, highlightSentence, translationBlock, paragraph) {
+                    if (translationBlock != null) paragraph
+                    else if (highlightSentence) pdfSentenceHighlightHits(hits, currentPass) else emptyList()
                 }
                 val words = remember(hits, currentPass, spokenRange) {
                     if (spokenRange != null) pdfHighlightWords(hits, currentPass, spokenRange) else emptyList()
@@ -446,7 +460,11 @@ private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
                         wordReveal.animateTo(1f, tween(70))
                     }
                 }
-                val bandHits = if (words.isNotEmpty()) words else passHits.take(1)
+                val bandHits = when {
+                    paragraph.isNotEmpty() -> paragraph
+                    words.isNotEmpty() -> words
+                    else -> passHits.take(1)
+                }
                 val band = if (bandHits.isEmpty()) null else bandHits.minOf { it.top } to bandHits.maxOf { it.bottom }
                 LaunchedEffect(band, currentPass) {
                     if (docxPreview != null || passes.any { it.index == currentPass }) onActiveBand(band)
@@ -485,6 +503,10 @@ private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
                             if (dark) .15f else .28f, underline = 1f)
                     }
                 }
+                if (translationBlock != null) {
+                    PdfTranslationOverlay(translationBlock, paragraph, hits, pageWidth, pageHeight,
+                        onTranslationOverlay, Modifier.align(Alignment.TopStart))
+                }
                 Box(Modifier.align(Alignment.TopStart).offset {
                     IntOffset(anchor.x.roundToInt(), anchor.y.roundToInt())
                 }) {
@@ -512,6 +534,39 @@ private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
             val center = (constraints.maxWidth - pageWidth) / 2f
             page.place((center + horizontalOffset()).roundToInt(), 0)
         }
+    }
+}
+
+@Composable
+private fun PdfTranslationOverlay(block: TranslationBlock, paragraph: List<PdfWordHit>,
+    pageHits: List<PdfWordHit>, pageWidth: Int, pageHeight: Int, report: (Boolean) -> Unit,
+    modifier: Modifier = Modifier) {
+    val density = LocalDensity.current
+    val gap = with(density) { 10.dp.roundToPx() }
+    val left = (paragraph.minOfOrNull { it.left } ?: 0f) * pageWidth
+    val right = (paragraph.maxOfOrNull { it.right } ?: 0f) * pageWidth
+    val bottom = paragraph.maxOfOrNull { it.bottom } ?: 1f
+    val next = pageHits.asSequence().filter { it.top >= bottom && it.left < right / pageWidth &&
+        it.right > left / pageWidth }.minOfOrNull { it.top } ?: .95f
+    val width = (right - left).roundToInt()
+    val available = ((next - bottom) * pageHeight).roundToInt()
+    val style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 23.sp)
+    val measurer = rememberTextMeasurer()
+    val fits = remember(block, width, available, gap, style, measurer) {
+        block.text.isNotBlank() && width > gap * 10 && available > gap * 3 &&
+            measurer.measure(AnnotatedString(block.text), style,
+                constraints = Constraints(maxWidth = width - 2 * gap)).size.height + gap * 3 <= available
+    }
+    val update by rememberUpdatedState(report)
+    LaunchedEffect(fits) { update(fits) }
+    DisposableEffect(Unit) { onDispose { update(false) } }
+    if (fits) Surface(
+        modifier.offset { IntOffset(left.roundToInt(), (bottom * pageHeight).roundToInt() + gap) }
+            .width(with(density) { width.toDp() }),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        Text(block.text, Modifier.padding(10.dp), style = style)
     }
 }
 

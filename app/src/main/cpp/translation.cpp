@@ -1,0 +1,148 @@
+#include <jni.h>
+#include <llama.h>
+
+#include <atomic>
+#include <algorithm>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+std::atomic<int64_t> epoch{0};
+constexpr int context_length = 4096;
+constexpr int batch_size = 192;
+
+struct Session {
+    std::unique_ptr<llama_model, decltype(&llama_model_free)> model{nullptr, llama_model_free};
+    std::unique_ptr<llama_context, decltype(&llama_free)> context{nullptr, llama_free};
+    int64_t ticket = 0;
+};
+
+bool cancelled(void *payload) {
+    return epoch.load() != *static_cast<int64_t *>(payload);
+}
+
+void fail(JNIEnv *env, const char *type, const char *message) {
+    const auto klass = env->FindClass(type);
+    if (klass) env->ThrowNew(klass, message);
+}
+
+std::string bytes(JNIEnv *env, jbyteArray array) {
+    std::string text(env->GetArrayLength(array), '\0');
+    env->GetByteArrayRegion(array, 0, text.size(), reinterpret_cast<jbyte *>(text.data()));
+    return text;
+}
+
+void append_tokens(std::vector<llama_token> &target, const llama_vocab *vocab,
+                   const std::string &text, bool parse_special) {
+    const auto size = llama_tokenize(vocab, text.data(), text.size(), nullptr, 0, false, parse_special);
+    if (!size) return;
+    if (size > 0) throw std::runtime_error("Ukuran token tidak valid.");
+    const auto start = target.size();
+    target.resize(start - size);
+    const auto count = llama_tokenize(vocab, text.data(), text.size(), target.data() + start,
+                                      -size, false, parse_special);
+    if (count != -size) throw std::runtime_error("Teks tidak dapat ditokenisasi.");
+}
+
+void decode(Session &session, llama_token *tokens, int count) {
+    if (cancelled(&session.ticket)) throw std::runtime_error("Terjemahan dibatalkan.");
+    if (llama_decode(session.context.get(), llama_batch_get_one(tokens, count)) != 0)
+        throw std::runtime_error("Model tidak dapat memproses teks.");
+}
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_id_tuturium_app_NativeTranslation_epoch(JNIEnv *, jobject) { return epoch.load(); }
+
+extern "C" JNIEXPORT void JNICALL
+Java_id_tuturium_app_NativeTranslation_cancel(JNIEnv *, jobject) { ++epoch; }
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_id_tuturium_app_NativeTranslation_open(JNIEnv *env, jobject, jstring path, jint threads,
+                                           jlong ticket) {
+    static const bool initialized = [] { llama_backend_init(); return true; }();
+    (void) initialized;
+    const char *name = env->GetStringUTFChars(path, nullptr);
+    if (!name) return 0;
+    auto session = std::make_unique<Session>();
+    session->ticket = ticket;
+    auto params = llama_model_default_params();
+    params.n_gpu_layers = 0;
+    params.load_mode = LLAMA_LOAD_MODE_MMAP;
+    params.progress_callback = [](float, void *data) { return !cancelled(data); };
+    params.progress_callback_user_data = &session->ticket;
+    session->model.reset(llama_model_load_from_file(name, params));
+    env->ReleaseStringUTFChars(path, name);
+    if (!session->model) {
+        fail(env, "java/lang/IllegalStateException", "Model tidak dapat dimuat.");
+        return 0;
+    }
+    auto context = llama_context_default_params();
+    context.n_ctx = context_length;
+    context.n_batch = batch_size;
+    context.n_ubatch = batch_size;
+    context.n_threads = threads;
+    context.n_threads_batch = threads;
+    context.abort_callback = cancelled;
+    context.abort_callback_data = &session->ticket;
+    session->context.reset(llama_init_from_model(session->model.get(), context));
+    if (!session->context) {
+        fail(env, "java/lang/IllegalStateException", "Memori untuk terjemahan tidak tersedia.");
+        return 0;
+    }
+    return reinterpret_cast<jlong>(session.release());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_id_tuturium_app_NativeTranslation_close(JNIEnv *, jobject, jlong handle) {
+    delete reinterpret_cast<Session *>(handle);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_id_tuturium_app_NativeTranslation_translate(JNIEnv *env, jobject, jlong handle,
+                                                jbyteArray prefix, jbyteArray input,
+                                                jbyteArray suffix, jint threads, jlong ticket) {
+    auto &session = *reinterpret_cast<Session *>(handle);
+    session.ticket = ticket;
+    try {
+        auto *context = session.context.get();
+        const auto *vocab = llama_model_get_vocab(session.model.get());
+        std::vector<llama_token> tokens;
+        append_tokens(tokens, vocab, bytes(env, prefix), true);
+        append_tokens(tokens, vocab, bytes(env, input), false);
+        append_tokens(tokens, vocab, bytes(env, suffix), true);
+        const int budget = static_cast<int>(llama_n_ctx(context)) - static_cast<int>(tokens.size());
+        if (budget < 1600) return nullptr;
+        llama_set_n_threads(context, threads, threads);
+        llama_memory_clear(llama_get_memory(context), true);
+        for (size_t i = 0; i < tokens.size(); i += batch_size) {
+            decode(session, tokens.data() + i, std::min<size_t>(batch_size, tokens.size() - i));
+        }
+
+        std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler(
+            llama_sampler_init_greedy(), llama_sampler_free);
+        std::string result;
+        for (int i = 0; i < budget - 1; ++i) {
+            if (cancelled(&session.ticket)) throw std::runtime_error("Terjemahan dibatalkan.");
+            auto token = llama_sampler_sample(sampler.get(), context, -1);
+            if (llama_vocab_is_eog(vocab, token)) {
+                const auto output = env->NewByteArray(result.size());
+                if (output) env->SetByteArrayRegion(output, 0, result.size(),
+                    reinterpret_cast<const jbyte *>(result.data()));
+                return output;
+            }
+            char piece[256];
+            const int size = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
+            if (size < 0) throw std::runtime_error("Keluaran token tidak valid.");
+            result.append(piece, size);
+            decode(session, &token, 1);
+        }
+        // Never accept partial generations. Let the client split and retry.
+        return nullptr;
+    } catch (const std::exception &error) {
+        fail(env, "java/lang/IllegalStateException", error.what());
+        return nullptr;
+    }
+}
