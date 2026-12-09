@@ -16,10 +16,11 @@ import org.json.JSONObject
 import org.jsoup.Jsoup
 import org.jsoup.parser.Parser
 
-internal enum class BookProvider { GUTENBERG, STANDARD }
+internal enum class BookProvider { GUTENBERG, STANDARD, BUNKO, AUSTRALIA, WOLNE_NOVELS, TEXTOS, UNGLUE, ASIS }
 internal data class BookSource(val id: String, val name: String, val url: String,
     val provider: BookProvider? = null, val searchTemplate: String? = null) {
-    val supportsOnlineSearch: Boolean get() = provider != null || searchTemplate != null
+    val supportsOnlineSearch: Boolean get() = provider in setOf(BookProvider.GUTENBERG,
+        BookProvider.STANDARD, BookProvider.ASIS) || searchTemplate != null
 
     fun onlineSearch(query: String, category: String? = null): String? {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
@@ -29,7 +30,8 @@ internal data class BookSource(val id: String, val name: String, val url: String
                 "query=$encoded".takeIf { query.isNotBlank() },
                 category?.let { "tags%5B%5D=${URLEncoder.encode(it, "UTF-8")}" }
             ).joinToString("&").let { if (it.isEmpty()) url else "$url?$it" }
-            null -> searchTemplate?.let {
+            BookProvider.ASIS -> if (query.isBlank()) url else "$url&q=$encoded"
+            else -> searchTemplate?.let {
                 if (query.isBlank()) url else catalogUrl(it.replace("{query}", encoded), url)
             }
         }
@@ -37,8 +39,22 @@ internal data class BookSource(val id: String, val name: String, val url: String
 }
 internal val builtInBookSources = listOf(
     BookSource("gutenberg", "Project Gutenberg", "https://www.gutenberg.org/ebooks/search.opds/", BookProvider.GUTENBERG),
-    BookSource("standard", "Standard Ebooks", "https://standardebooks.org/ebooks", BookProvider.STANDARD)
+    BookSource("standard", "Standard Ebooks", "https://standardebooks.org/ebooks", BookProvider.STANDARD),
+    BookSource("asis", "Pustaka ASIS", "https://pustaka.asis.id/katalog?collection=buku", BookProvider.ASIS),
+    BookSource("bunko", "Bunko", "https://downloads.bunko.fr/v1/opds/root.xml", BookProvider.BUNKO),
+    BookSource("australia", "E-book Australia", "https://e-book.au/opds.xml", BookProvider.AUSTRALIA),
+    BookSource("wolne", "Wolne Lektury · Novel", "https://wolnelektury.pl/opds/genre/powiesc/", BookProvider.WOLNE_NOVELS),
+    BookSource("textos", "Textos.info", "https://www.textos.info/populares.atom", BookProvider.TEXTOS),
+    BookSource("unglue", "Unglue.it · Fiksi", "https://unglue.it/api/opds/kw.Fiction/", BookProvider.UNGLUE)
 )
+
+internal fun BookSource.catalogLanguage(): String = when (provider) {
+    BookProvider.ASIS -> "Indonesia"
+    BookProvider.STANDARD, BookProvider.AUSTRALIA -> "Inggris"
+    BookProvider.WOLNE_NOVELS -> "Polandia"
+    BookProvider.TEXTOS -> "Spanyol"
+    else -> "Multibahasa"
+}
 internal data class BookCatalogEntry(
     val title: String, val authors: String, val categories: List<String>, val summary: String,
     val cover: String?, val file: String?, val format: BookFileFormat?,
@@ -76,7 +92,26 @@ internal class BookSources(private val context: Context) {
 
     fun all(): List<BookSource> = builtInBookSources + custom()
     fun active(): BookSource? = all().firstOrNull { it.id == prefs.getString("active", null) }
-    fun select(source: BookSource?) { prefs.edit().putString("active", source?.id).apply() }
+    fun managed(): List<BookSource> {
+        val ids = prefs.getStringSet("managed_catalogs", emptySet()).orEmpty()
+        val activeId = prefs.getString("active", null)
+        return all().filter { it.id in ids || it.id == activeId || it.provider == null }
+    }
+
+    fun install(source: BookSource) {
+        val ids = prefs.getStringSet("managed_catalogs", emptySet()).orEmpty() + source.id
+        prefs.edit().putStringSet("managed_catalogs", ids).apply()
+    }
+
+    fun select(source: BookSource?) {
+        val editor = prefs.edit()
+        if (source == null) editor.remove("active")
+        else editor.putString("active", source.id)
+        // Preserve the active source from versions that predate the managed list.
+        val ids = prefs.getStringSet("managed_catalogs", emptySet()).orEmpty() +
+            listOfNotNull(prefs.getString("active", null), source?.id)
+        editor.putStringSet("managed_catalogs", ids).apply()
+    }
 
     fun add(source: BookSource): BookSource {
         val items = custom()
@@ -86,9 +121,11 @@ internal class BookSources(private val context: Context) {
     }
 
     fun remove(source: BookSource) {
-        if (source.provider != null) return
-        if (active()?.id == source.id) select(null)
-        save(custom().filterNot { it.id == source.id })
+        val editor = prefs.edit().putStringSet("managed_catalogs",
+            prefs.getStringSet("managed_catalogs", emptySet()).orEmpty() - source.id)
+        if (active()?.id == source.id) editor.remove("active")
+        editor.apply()
+        if (source.provider == null) save(custom().filterNot { it.id == source.id })
     }
 
     private fun custom(): List<BookSource> = runCatching {
@@ -194,11 +231,19 @@ private fun InputStream.readNBytesCompat(limit: Int): ByteArray {
 private fun BookProvider.accepts(address: String): Boolean = when (this) {
     BookProvider.GUTENBERG -> URI(address).host.equals("www.gutenberg.org", true)
     BookProvider.STANDARD -> URI(address).host.equals("standardebooks.org", true)
+    BookProvider.BUNKO -> URI(address).host.equals("downloads.bunko.fr", true)
+    BookProvider.AUSTRALIA -> URI(address).host.equals("e-book.au", true)
+    BookProvider.WOLNE_NOVELS -> URI(address).host.equals("wolnelektury.pl", true) &&
+        URI(address).path == "/opds/genre/powiesc/"
+    BookProvider.TEXTOS -> URI(address).host.equals("www.textos.info", true)
+    BookProvider.UNGLUE -> URI(address).host.equals("unglue.it", true)
+    BookProvider.ASIS -> URI(address).host.equals("pustaka.asis.id", true) && URI(address).path == "/katalog"
 }
 
 internal fun parseBookCatalog(input: String, base: String?, provider: BookProvider? = null): BookCatalogPage {
     val trusted = provider?.takeIf { base != null && it.accepts(base) }
     if (!input.trimStart().startsWith("<")) return parseJsonBooks(JSONObject(input), base)
+    if (trusted == BookProvider.ASIS && base != null) return parseAsisBooks(input, base)
     if (trusted == BookProvider.STANDARD && base != null && URI(base).path.startsWith("/ebooks")) {
         return parseStandardWeb(input, base)
     }
@@ -334,7 +379,8 @@ private fun parseAtomBooks(input: String, base: String?, provider: BookProvider?
         val authors = entry.getElementsByTag("author").mapNotNull { it.getElementsByTag("name").first()?.text() }
         val rawKind = text("dc:type").ifBlank { text("dcterms:type") }
         val navigation = links.firstOrNull { it.attr("type").startsWith("application/atom+xml") &&
-            it.attr("rel") in listOf("", "subsection", "http://opds-spec.org/sort/new") }
+            it.attr("rel") in listOf("", "subsection", "http://opds-spec.org/subsection",
+                "http://opds-spec.org/sort/new", "http://opds-spec.org/sort/popular") }
         val navUrl = navigation?.attr("href")?.let { catalogUrl(it, base) }
         // Gutenberg publishes lightweight result entries followed by real acquisition feeds.
         // Resolve one item only when opened, not all 25 items on every search.
@@ -356,24 +402,30 @@ private fun parseAtomBooks(input: String, base: String?, provider: BookProvider?
         if (provider == BookProvider.GUTENBERG &&
             (tags.any(nonBooks::containsMatchIn) || (gutenbergDetail != null && nonBookTitle.containsMatchIn(text("title"))))
         ) return@mapNotNull null
+        val trustedEpub = downloads.any { link ->
+            link.attr("type").startsWith("application/epub+zip") &&
+                catalogUrl(knownOpdsHref(link.attr("href"), provider), base) != null
+        } && provider in setOf(BookProvider.BUNKO, BookProvider.AUSTRALIA, BookProvider.WOLNE_NOVELS,
+            BookProvider.TEXTOS) && (rawKind.isBlank() || rawKind.equals("text", true)) &&
+            !nonBookTitle.containsMatchIn(text("title")) && tags.none(nonBooks::containsMatchIn)
         val kind = when {
-            gutenbergDetail != null || richGutenberg || standard -> "book"
+            gutenbergDetail != null || richGutenberg || standard || trustedEpub -> "book"
             else -> bookType(rawKind, text("dc:identifier").ifBlank { text("dcterms:identifier") })
         }
         val gutenbergId = gutenbergDetail?.substringAfterLast('/')?.substringBefore('.')
-        val web = alternate(links) ?: when {
+        val web = alternate(links)?.let { knownOpdsHref(it, provider) } ?: when {
             gutenbergId != null -> "https://www.gutenberg.org/ebooks/$gutenbergId"
             richGutenberg -> alternate(feed.children())
             else -> null
         }
-        val image = cover?.takeUnless { it.startsWith("data:") }
+        val image = cover?.takeUnless { it.startsWith("data:") }?.let { knownOpdsHref(it, provider) }
             ?: gutenbergId?.let { "https://www.gutenberg.org/cache/epub/$it/pg$it.cover.medium.jpg" }
         bookEntry(text("title"), authors.joinToString(", ").ifBlank {
             if (gutenbergDetail != null) text("content") else ""
         }, tags, text("summary").ifBlank { if (gutenbergDetail == null) text("content") else "" },
             kind, image, downloads.sortedBy { it.attr("title").contains("no images", true) }
-                .map { it.attr("href") to it.attr("type") }, base,
-            text("dcterms:language").ifBlank { text("dc:language") },
+                .map { knownOpdsHref(it.attr("href"), provider) to it.attr("type") }, base,
+            text("dcterms:language").ifBlank { text("dc:language") }.ifBlank { feed.attr("xml:lang") },
             text("schema:numberOfPages").toIntOrNull(), web, gutenbergDetail)
     }
     val next = feed.children().firstOrNull { it.tagName() == "link" && it.attr("rel") == "next" }
@@ -381,6 +433,34 @@ private fun parseAtomBooks(input: String, base: String?, provider: BookProvider?
     val preferred = if (provider == BookProvider.GUTENBERG)
         books.sortedBy { it.file?.contains(".noimages", ignoreCase = true) == true } else books
     return BookCatalogPage(preferred.distinctBy { it.key }, sections.distinctBy { it.url }, next)
+}
+
+private fun knownOpdsHref(href: String, provider: BookProvider?): String =
+    if (provider == BookProvider.WOLNE_NOVELS && href.startsWith("http://wolnelektury.pl/"))
+        "https://" + href.removePrefix("http://")
+    else href
+
+// Use only cards identified by the online source as books, not the mixed-content homepage.
+// Access remains through the public title page, without handling its temporary file URLs.
+private fun parseAsisBooks(input: String, base: String): BookCatalogPage {
+    val html = Jsoup.parse(input, base)
+    val results = html.selectFirst(".pk-catalog-results") ?: error("Katalog buku tidak tersedia.")
+    val books = results.select("a.pk-book[href]").mapNotNull { card ->
+        val site = catalogUrl(card.attr("href"), base) ?: return@mapNotNull null
+        val uri = URI(site)
+        if (uri.host != "pustaka.asis.id") return@mapNotNull null
+        val publication = card.select(".pk-badges span").map { it.text() }
+        val shelf = card.selectFirst(".pk-overline")?.text().orEmpty()
+        val title = card.selectFirst("h3")?.text().orEmpty()
+        if (publication.none { it.equals("Buku", true) || it.equals("PDF", true) || it.equals("EPUB", true) } ||
+            publication.any { it.lowercase(Locale.ROOT) in setOf("video", "audio", "braille", "komik", "artikel", "jurnal") } ||
+            uri.path.contains("--") || nonBooks.containsMatchIn(title)) return@mapNotNull null
+        bookEntry(title, "", listOf(shelf), card.selectFirst(".pk-meta")?.text().orEmpty(),
+            "book", card.selectFirst("img[src]")?.attr("src"), emptyList(), base, site = site)
+    }
+    val next = html.selectFirst(".pk-pagination a[rel=next]")?.attr("href")?.let { catalogUrl(it, base) }
+        ?.takeIf { BookProvider.ASIS.accepts(it) }
+    return BookCatalogPage(books.distinctBy { it.key }, next = next)
 }
 
 private fun parseStandardWeb(input: String, base: String): BookCatalogPage {
