@@ -87,4 +87,42 @@ class TranslationPagesTest {
         assertTrue(source.contains("12 books"))
         assertFalse(source.contains("(note)"))
     }
+
+    @Test fun partialPageNeverQueuesReadyTextPastAHole() {
+        val first = TranslationBlock(0..0, "Pertama")
+        val second = TranslationBlock(1..1, "Kedua")
+        val third = TranslationBlock(2..3, "Ketiga")
+        val order = listOf(first.start, second.start, third.start)
+        val partial = TranslatedPage(0, listOf(first, third), "en", order, false)
+        assertEquals(second.start, partial.nextAfter(first))
+        assertTrue(partial.readyAfter(first).isEmpty())
+        val complete = partial.copy(blocks = listOf(first, second, third), complete = true)
+        assertEquals(listOf(second, third), complete.readyAfter(first))
+        assertEquals(null, complete.nextAfter(third))
+    }
+
+    @Test fun partialPlaybackAdvancesToNextOffsetWhenPassIsShared() {
+        val first = TranslationBlock(1..1, "Pertama", endOffset = 15)
+        val second = TranslationBlock(1..2, "Kedua", startOffset = 15)
+        val partial = TranslatedPage(0, listOf(first), "en", listOf(first.start, second.start), false)
+        assertFalse(first.contains(WordSelection(1, 15)))
+        assertTrue(second.contains(WordSelection(1, 15)))
+        assertEquals(WordSelection(1, 15), partial.nextAfter(first))
+        assertTrue(partial.readyAfter(first).isEmpty())
+    }
+
+    @Test fun cacheRoundTripPreservesCompletedSilentAndPendingBlocks() {
+        val outputs = listOf("Sudah diterjemahkan.", null, "", "Hasil lain.")
+        assertEquals(outputs, decodeTranslationCache(encodeTranslationCache(outputs), outputs.size))
+        assertEquals(listOf("Hasil lama", ""), decodeTranslationCache("""["Hasil lama",""]""", 2))
+    }
+
+    @Test fun percentageNeverClaimsCompletionBeforeAllBlocksAreReady() {
+        assertEquals(1, translationProgressPercent(0, 0, false))
+        assertEquals(25, translationProgressPercent(1, 4, false))
+        assertEquals(66, translationProgressPercent(2, 3, false))
+        assertEquals(99, translationProgressPercent(3, 3, false))
+        assertEquals(100, translationProgressPercent(3, 3, true))
+        assertEquals(100, translationProgressPercent(0, 0, true))
+    }
 }

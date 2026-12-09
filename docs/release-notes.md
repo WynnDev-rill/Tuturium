@@ -1,3 +1,9 @@
+## Tuturium 1.3.35
+
+- **Buku** mengambil daftar langsung dari sumber online. Pilih sumber hanya lewat **Ekstensi**, bukan tombol di atas katalog.
+- Terjemahan menyiapkan blok untuk posisi baca aktif, menyimpan blok yang sudah selesai, dan meneruskan sisanya tanpa mengganti mesin suara. Progres kecil di kiri bawah hanya muncul saat halaman aktif diproses; area PDF tidak dipotong panel.
+- Unduhan TranslateGemma menampilkan notifikasi progres dan mendukung **Jeda**, **Lanjutkan**, dan **Batalkan**. Aplikasi memeriksa integritas model sebelum menggunakannya.
+
 ## Tuturium 1.3.34
 
 - Tab **Buku** menyediakan katalog pilihan dengan sampul, pencarian judul atau penulis, dan filter kategori.

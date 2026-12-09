@@ -1,5 +1,14 @@
 package id.tuturium.app
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.progressSemantics
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,6 +25,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -24,12 +35,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 @Composable
 internal fun ReaderTranslationSheet(translator: Translation, settings: TranslationSettings,
     source: String?, detecting: Boolean, change: (TranslationSettings) -> Unit,
     onDelete: () -> Unit, dismiss: () -> Unit) {
     val model by translator.model.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        translator.model.download()
+    }
+    val startDownload: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        else translator.model.download()
+    }
     var language by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     val names = remember(translator) { translator.languages.keys.sortedBy(translator::name) }
@@ -96,21 +119,28 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
                 val received = model.received
                 model.error?.let { Text(it, color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(top = 8.dp)) }
+                model.status?.let { Text(it, style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 8.dp)) }
                 when {
                     model.deleting -> Text("Menghapus model…", Modifier.padding(vertical = 12.dp))
-                    received != null -> {
-                        val fraction = (received.toDouble() / TRANSLATION_MODEL_BYTES).toFloat()
+                    received != null || model.paused -> {
+                        val bytes = received ?: 0L
+                        val fraction = (bytes.toDouble() / TRANSLATION_MODEL_BYTES).toFloat().coerceIn(0f, 1f)
                         LinearProgressIndicator(progress = { fraction },
                             modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp))
-                        Text("${(fraction * 100).toInt()}% · ${received / 1_000_000} MB")
-                        TextButton(onClick = translator.model::cancel) { Text("Batalkan unduhan") }
+                        Text("${(fraction * 100).toInt()}% · ${bytes / 1_000_000} MB")
+                        Row {
+                            if (model.paused) TextButton(onClick = startDownload) { Text("Lanjutkan") }
+                            else TextButton(onClick = translator.model::pause) { Text("Jeda") }
+                            TextButton(onClick = translator.model::cancel) { Text("Batalkan unduhan") }
+                        }
                     }
                     model.digest != null -> {
                         Text("Model siap digunakan", Modifier.padding(top = 12.dp))
                         TextButton(onClick = { confirmDelete = true }) { Text("Hapus model") }
                     }
                     else -> {
-                        Button(onClick = translator.model::download, modifier = Modifier.padding(top = 12.dp)) {
+                        Button(onClick = startDownload, modifier = Modifier.padding(top = 12.dp)) {
                             Text(if (model.error == null) "Unduh model" else "Coba lagi")
                         }
                     }
@@ -130,6 +160,35 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
 }
 
 @Composable
+internal fun TranslationProgressBadge(percent: Int, modifier: Modifier = Modifier) {
+    val progress = remember { Animatable(1f) }
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(percent) {
+        if (percent < 100) shown = true
+        if (shown) {
+            progress.animateTo(percent.toFloat(), tween(durationMillis = 180))
+            if (percent == 100) {
+                delay(450)
+                shown = false
+            }
+        }
+    }
+    if (shown) {
+        Surface(
+            modifier.testTag("reader-translation-progress")
+                .progressSemantics(percent.toFloat(), 0f..100f),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .95f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shadowElevation = 1.dp
+        ) {
+            Text("${progress.value.roundToInt()}%", Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@Composable
 internal fun TranslationPageContent(result: TranslatedPage?, page: Int, message: String?, pending: Boolean,
     current: Int, spokenRange: IntRange?, follow: Boolean, color: Color, fontSize: Float,
     modifier: Modifier = Modifier, compact: Boolean = false, onRead: (WordSelection) -> Unit,
@@ -146,10 +205,9 @@ internal fun TranslationPageContent(result: TranslatedPage?, page: Int, message:
                 Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Halaman terjemahan berikutnya")
             }
         }
-        if (message != null || result == null) {
+        if (message != null || result == null || pending) {
             Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (pending) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text(message ?: "Menyiapkan terjemahan…", style = MaterialTheme.typography.bodyMedium)
             }
         }
@@ -161,11 +219,11 @@ internal fun TranslationPageContent(result: TranslatedPage?, page: Int, message:
                 if (follow && item >= 0 && !list.isScrollInProgress &&
                     list.layoutInfo.visibleItemsInfo.none { it.index == item }) list.scrollToItem(item)
             }
-            if (readable.isEmpty()) Text("Halaman ini tidak memiliki teks untuk diterjemahkan.",
+            if (readable.isEmpty() && result.complete) Text("Halaman ini tidak memiliki teks untuk diterjemahkan.",
                 Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
             LazyColumn(state = list, contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                items(readable, key = { it.passes.first }) { block ->
+                items(readable, key = { "${it.passes.first}:${it.startOffset}" }) { block ->
                     val range = spokenRange?.takeIf { current in block.passes }
                     val highlighted = remember(block, range, color) {
                         buildAnnotatedString {

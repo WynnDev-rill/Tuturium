@@ -1,7 +1,9 @@
 package id.tuturium.app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -13,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -23,7 +26,6 @@ import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -35,12 +37,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -102,8 +106,11 @@ internal fun BookCatalogScreen(visible: Boolean, showStatus: (String) -> Unit) {
             }
             active?.let { source ->
                 key(source.id) {
-                    ActiveBookCatalog(source, store, visible, openSources = { extensions = true },
-                        onDownload = { book ->
+                    ActiveBookCatalog(source, store, visible,
+                        onOpenSite = { url ->
+                            if (runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.isFailure)
+                                showStatus("Tautan situs tidak dapat dibuka.")
+                        }, onDownload = { book ->
                             if (Build.VERSION.SDK_INT <= 28 &&
                                 context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
                                 pendingDownload = book
@@ -128,12 +135,12 @@ internal fun BookCatalogScreen(visible: Boolean, showStatus: (String) -> Unit) {
                 items(sources, key = { it.id }) { source ->
                     ListItem(
                         headlineContent = { Text(source.name) },
-                        supportingContent = { Text(if (source.url == null) "Katalog bawaan"
+                        supportingContent = { Text(if (source.provider != null) "Katalog online bawaan"
                             else source.url.substringAfter("https://").substringBefore('/'), maxLines = 1) },
                         leadingContent = {
                             RadioButton(selected = active?.id == source.id, onClick = null)
                         },
-                        trailingContent = if (source.url == null) null else {{
+                        trailingContent = if (source.provider != null) null else {{
                             IconButton(onClick = {
                                 store.remove(source)
                                 sources = store.all()
@@ -189,30 +196,48 @@ internal fun BookCatalogScreen(visible: Boolean, showStatus: (String) -> Unit) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: Boolean,
-    openSources: () -> Unit, onDownload: (BookCatalogEntry) -> Unit) {
+    onOpenSite: (String) -> Unit, onDownload: (BookCatalogEntry) -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val focus = LocalFocusManager.current
     val routes = remember { mutableStateListOf<BookCatalogSection>() }
     val path = routes.lastOrNull()
+    val remoteSearch = source.supportsOnlineSearch && path == null
     var query by rememberSaveable { mutableStateOf("") }
-    var category by remember(path) { mutableStateOf<String?>(null) }
-    var filter by rememberSaveable { mutableStateOf(false) }
-    var page by remember(path) { mutableStateOf<BookCatalogPage?>(null) }
-    var visited by remember(path) { mutableStateOf(emptySet<String>()) }
-    var pending by remember(path) { mutableStateOf(false) }
-    var failed by remember(path) { mutableStateOf(false) }
-    var retry by remember { mutableIntStateOf(0) }
-    var loadUrl by remember(path) { mutableStateOf(path?.url) }
+    var submittedQuery by rememberSaveable { mutableStateOf("") }
+    var onlineCategory by remember { mutableStateOf<OnlineBookCategory?>(null) }
+    var onlineCategories by remember { mutableStateOf(emptyList<OnlineBookCategory>()) }
+    val requestUrl = path?.url ?: source.onlineSearch(submittedQuery, onlineCategory?.id) ?: source.url
+    var category by remember(requestUrl) { mutableStateOf<String?>(null) }
+    var filter by remember { mutableStateOf(false) }
+    var page by remember(requestUrl) { mutableStateOf<BookCatalogPage?>(null) }
+    var visited by remember(requestUrl) { mutableStateOf(emptySet<String>()) }
+    var pending by remember(requestUrl) { mutableStateOf(true) }
+    var failed by remember(requestUrl) { mutableStateOf(false) }
+    var retry by remember(requestUrl) { mutableIntStateOf(0) }
+    var loadUrl by remember(requestUrl) { mutableStateOf(requestUrl) }
+
+    fun submitSearch() {
+        if (remoteSearch) {
+            val nextQuery = query.trim()
+            if (nextQuery == submittedQuery && failed) retry++
+            submittedQuery = nextQuery
+        }
+        focus.clearFocus()
+    }
 
     BackHandler(visible && routes.isNotEmpty()) { routes.removeAt(routes.lastIndex) }
-    LaunchedEffect(visible, source, path, loadUrl, retry) {
+    LaunchedEffect(visible, source, requestUrl, loadUrl, retry) {
         if (!visible) return@LaunchedEffect
+        // Returning to the tab keeps the already displayed result rather than re-fetching it.
+        if (loadUrl in visited && !failed) return@LaunchedEffect
         pending = true
         failed = false
         try {
             val more = withContext(Dispatchers.IO) { store.load(source, loadUrl) }
             val previous = page
-            loadUrl?.let { visited = visited + it }
-            page = BookCatalogPage((previous?.books.orEmpty() + more.books).distinctBy { it.file },
+            if (more.onlineCategories.isNotEmpty()) onlineCategories = more.onlineCategories
+            visited = visited + loadUrl
+            page = BookCatalogPage((previous?.books.orEmpty() + more.books).distinctBy { it.key },
                 (previous?.sections.orEmpty() + more.sections).distinctBy { it.url },
                 more.next?.takeUnless { it in visited || it == source.url })
         } catch (cancelled: CancellationException) {
@@ -224,10 +249,11 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
         }
     }
 
-    val categories = remember(page) {
-        page?.books.orEmpty().flatMap { it.categories }.distinct().sorted()
+    val categories = remember(page) { page?.books.orEmpty().flatMap { it.categories }.distinct().sorted() }
+    val localQuery = query.takeIf { !remoteSearch && path == null }.orEmpty()
+    val results = remember(page, category, localQuery) {
+        page?.books.orEmpty().filter { it.matches(localQuery, category) }
     }
-    val results = remember(page, category, query) { page?.books.orEmpty().filter { it.matches(query, category) } }
     val sections = page?.sections.orEmpty()
     val next = page?.next
     Column(Modifier.fillMaxSize()) {
@@ -246,27 +272,35 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
                     Text(path.name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f),
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                AssistChip(onClick = openSources, label = {
-                    Text(source.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }, trailingIcon = { Icon(Icons.Rounded.UnfoldMore, "Pilih sumber", Modifier.size(17.dp)) })
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(query, { query = it }, modifier = Modifier.weight(1f),
-                    placeholder = { Text("Cari judul atau penulis", maxLines = 1) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, "Cari buku") },
-                    trailingIcon = if (query.isEmpty()) null else {{
-                        IconButton({ query = "" }) { Icon(Icons.Rounded.Close, "Hapus pencarian") }
-                    }},
-                    shape = CircleShape, singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedContainerColor = colors.surface.copy(alpha = .6f),
-                        focusedContainerColor = colors.surface))
-                FilledTonalIconButton(onClick = { filter = true }, enabled = categories.isNotEmpty(),
-                    modifier = Modifier.size(52.dp)) { Icon(Icons.Rounded.FilterList, "Filter kategori") }
+            if (path == null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(query, { query = it.take(180) }, modifier = Modifier.weight(1f),
+                        placeholder = { Text("Cari judul atau penulis", maxLines = 1) },
+                        leadingIcon = {
+                            if (remoteSearch) IconButton(onClick = ::submitSearch) { Icon(Icons.Rounded.Search, "Cari buku online") }
+                            else Icon(Icons.Rounded.Search, "Cari di hasil yang dimuat")
+                        },
+                        trailingIcon = if (query.isEmpty()) null else {{
+                            IconButton({ query = ""; submittedQuery = "" }) {
+                                Icon(Icons.Rounded.Close, "Hapus pencarian")
+                            }
+                        }},
+                        shape = CircleShape, singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            unfocusedContainerColor = colors.surface.copy(alpha = .6f),
+                            focusedContainerColor = colors.surface))
+                    FilledTonalIconButton(onClick = { filter = true }, enabled = categories.isNotEmpty() || onlineCategories.isNotEmpty(),
+                        modifier = Modifier.size(52.dp)) { Icon(Icons.Rounded.FilterList, "Filter kategori") }
+                }
+                Text(if (remoteSearch) "Pencarian online · tekan Cari"
+                    else "Pencarian hanya pada halaman yang sudah dimuat",
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
             }
-            category?.let { selected ->
-                InputChip(selected = true, onClick = { category = null }, label = { Text(selected) },
+            if (path == null) (onlineCategory?.title ?: category)?.let { selected ->
+                InputChip(selected = true, onClick = { category = null; onlineCategory = null }, label = { Text(selected) },
                     trailingIcon = { Icon(Icons.Rounded.Close, "Hapus filter", Modifier.size(16.dp)) })
             }
         }
@@ -278,7 +312,11 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
                     Text(item.name, Modifier.fillMaxWidth().padding(16.dp), style = MaterialTheme.typography.titleMedium)
                 }
             }
-            items(results, key = { "book:${it.file}" }) { book -> BookCatalogCard(book, onDownload) }
+            items(results, key = { "book:${it.key}" }) { book ->
+                BookCatalogCard(book, onDownload, onOpenSite) { detail ->
+                    if (routes.none { it.url == detail }) routes.add(BookCatalogSection(book.title, detail))
+                }
+            }
             item {
                 if (pending) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 16.dp))
                 else if (failed) {
@@ -286,8 +324,12 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
                     TextButton(onClick = { retry++ }) { Text("Coba lagi") }
                 } else {
                     if (results.isEmpty() && sections.isEmpty()) {
-                        Text(if (query.isBlank() && category == null) "Belum ada buku di bagian ini."
-                            else "Buku tidak ditemukan di halaman yang dimuat.", Modifier.padding(12.dp),
+                        Text(when {
+                            category != null || localQuery.isNotBlank() -> "Buku tidak ditemukan di halaman yang dimuat."
+                            remoteSearch && (submittedQuery.isNotBlank() || onlineCategory != null) && next == null -> "Tidak ada hasil dari sumber."
+                            remoteSearch && (submittedQuery.isNotBlank() || onlineCategory != null) -> "Belum ada hasil di halaman ini."
+                            else -> "Belum ada buku di bagian ini."
+                        }, Modifier.padding(12.dp),
                             color = colors.onSurfaceVariant)
                     }
                     if (next != null) TextButton(onClick = { loadUrl = next }) { Text("Muat halaman berikutnya") }
@@ -301,9 +343,14 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
             LazyColumn(Modifier.heightIn(max = 400.dp)) {
                 item {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = category == null, onClick = { category = null; filter = false },
+                        FilterChip(selected = category == null && onlineCategory == null,
+                            onClick = { category = null; onlineCategory = null; filter = false },
                             label = { Text("Semua") })
-                        for (name in categories) {
+                        if (onlineCategories.isNotEmpty()) {
+                            for (option in onlineCategories) FilterChip(selected = onlineCategory == option,
+                                onClick = { onlineCategory = option; filter = false },
+                                label = { Text(option.title) })
+                        } else for (name in categories) {
                             FilterChip(selected = category == name, onClick = { category = name; filter = false },
                                 label = { Text(name) })
                         }
@@ -315,7 +362,8 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
 }
 
 @Composable
-private fun BookCatalogCard(book: BookCatalogEntry, onDownload: (BookCatalogEntry) -> Unit) {
+private fun BookCatalogCard(book: BookCatalogEntry, onDownload: (BookCatalogEntry) -> Unit,
+    onOpenSite: (String) -> Unit, onViewDetail: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = colors.surfaceContainer) {
         Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(13.dp)) {
@@ -334,11 +382,31 @@ private fun BookCatalogCard(book: BookCatalogEntry, onDownload: (BookCatalogEntr
                     overflow = TextOverflow.Ellipsis)
                 if (book.summary.isNotBlank()) Text(book.summary, style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                TextButton(onClick = { onDownload(book) }, contentPadding = PaddingValues(horizontal = 6.dp),
+                val metadata = listOfNotNull(book.language?.split(",")?.joinToString(", ") { code ->
+                    Locale.forLanguageTag(code.trim()).getDisplayLanguage(Locale.forLanguageTag("id"))
+                        .ifBlank { code.trim() }
+                }, book.pages?.let { "$it halaman" })
+                if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "),
+                    style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                val action: (() -> Unit)? = when {
+                    book.file != null -> {{ onDownload(book) }}
+                    book.detail != null -> {{ onViewDetail(book.detail) }}
+                    book.site != null -> {{ onOpenSite(book.site) }}
+                    else -> null
+                }
+                if (book.detail != null && book.site != null) TextButton(onClick = { onOpenSite(book.site) },
+                    modifier = Modifier.align(Alignment.End)) { Text("Buka di situs") }
+                if (action != null) TextButton(onClick = action, contentPadding = PaddingValues(horizontal = 6.dp),
                     modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)) {
-                    Icon(Icons.Rounded.Download, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Unduh")
+                    if (book.file != null) {
+                        Icon(Icons.Rounded.Download, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(when {
+                        book.file != null -> "Unduh"
+                        book.detail != null -> "Lihat buku"
+                        else -> "Buka di situs"
+                    })
                 }
             }
         }

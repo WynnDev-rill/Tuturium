@@ -12,21 +12,22 @@ import java.security.MessageDigest
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.coroutines.resume
 
 internal data class TranslationRequest(
@@ -70,8 +71,21 @@ internal class Translation private constructor(private val context: Context) {
     private val power = context.getSystemService(PowerManager::class.java)
     val model = TranslationModel(context, ::unload)
 
-    private data class Work(val request: TranslationRequest, val speculative: Boolean,
-        val result: Deferred<TranslatedPage>)
+    private data class Progress(
+        val page: TranslatedPage? = null,
+        val error: TranslationUnavailable? = null,
+        val cancelled: Boolean = false
+    ) {
+        val terminal get() = cancelled || error != null || page?.complete == true
+    }
+
+    private data class Work(
+        val request: TranslationRequest,
+        var speculative: Boolean,
+        val priority: MutableStateFlow<WordSelection?>,
+        val progress: MutableStateFlow<Progress>,
+        val job: Job
+    )
 
     init {
         if (Build.VERSION.SDK_INT >= 29) {
@@ -137,21 +151,57 @@ internal class Translation private constructor(private val context: Context) {
         }
     }
 
-    suspend fun page(request: TranslationRequest, document: ReadingDocument, paging: TranslationPages,
-        forAudio: Boolean = false): TranslatedPage {
-        val result = withContext(Dispatchers.Main.immediate) {
-            if (forAudio) audioRequest = request
-            pages[request]?.let { return@withContext app.async { it } }
-            if (!forAudio && audioRequest != null && audioRequest != request)
+    suspend fun observePage(request: TranslationRequest, document: ReadingDocument, paging: TranslationPages,
+        retry: Boolean, onUpdate: (TranslatedPage) -> Unit): TranslatedPage {
+        val flow = withContext(Dispatchers.Main.immediate) {
+            if (audioRequest != null && audioRequest != request) {
+                val ready = pages[request]
+                if (ready?.complete == true) return@withContext MutableStateFlow(Progress(ready))
                 throw TranslationUnavailable("Terjemahan diprioritaskan untuk halaman yang sedang diputar.")
-            submit(request, document, paging, false)
+            }
+            if (!retry) loading?.takeIf { it.request == request && !it.progress.value.cancelled }?.let {
+                it.speculative = false
+                return@withContext it.progress
+            }
+            pages[request]?.takeIf { it.complete }?.let { return@withContext MutableStateFlow(Progress(it)) }
+            submit(request, document, paging, false).progress
         }
-        return result.await()
+        val final = flow.first { progress -> progress.page?.let(onUpdate); progress.terminal }
+        final.error?.let { throw it }
+        if (final.cancelled) throw CancellationException("Terjemahan digantikan.")
+        return checkNotNull(final.page)
     }
+
+    suspend fun audioBlock(request: TranslationRequest, document: ReadingDocument, paging: TranslationPages,
+        word: WordSelection, retry: Boolean = false): TranslationCursor {
+        val flow = withContext(Dispatchers.Main.immediate) {
+            audioRequest = request
+            val previous = loading?.takeIf { it.request == request && !it.progress.value.cancelled }
+            val ready = pages[request]
+            if (ready?.blocks?.any { it.contains(word) } == true) return@withContext MutableStateFlow(Progress(ready))
+            if (previous != null && (!retry || previous.job.isActive)) {
+                previous.speculative = false
+                previous.priority.value = word
+                return@withContext previous.progress
+            }
+            if (ready?.complete == true) return@withContext MutableStateFlow(Progress(ready))
+            submit(request, document, paging, false, word).progress
+        }
+        val found = flow.first { p -> p.terminal || p.page?.blocks?.any { it.contains(word) } == true }
+        val page = found.page
+        val block = page?.blocks?.firstOrNull { it.contains(word) }
+        if (page != null && block != null) return TranslationCursor(request, page, block)
+        found.error?.let { throw it }
+        if (found.cancelled) throw CancellationException("Terjemahan digantikan.")
+        throw TranslationUnavailable("Bagian ini tidak memiliki teks terjemahan.")
+    }
+
+    fun latestPage(request: TranslationRequest): TranslatedPage? = pages[request]
 
     fun prefetch(request: TranslationRequest, document: ReadingDocument, paging: TranslationPages,
         remainingAudioMs: Double) {
-        if (hot() || loading?.result?.isActive == true || pages.containsKey(request)) return
+        if (hot() || loading?.job?.isActive == true || pages[request]?.complete == true ||
+            loading?.takeIf { it.request == request }?.progress?.value?.error != null) return
         val estimate = inferenceMsPerChar ?: return
         val range = paging.ranges[request.page] ?: return
         val length = range.sumOf { document.passes[it].text.length }
@@ -162,20 +212,41 @@ internal class Translation private constructor(private val context: Context) {
     }
 
     private fun submit(request: TranslationRequest, document: ReadingDocument,
-        paging: TranslationPages, speculative: Boolean): Deferred<TranslatedPage> {
-        loading?.takeIf { it.request == request && it.result.isActive }?.let {
-            if (!speculative && it.speculative) loading = it.copy(speculative = false)
-            return it.result
+        paging: TranslationPages, speculative: Boolean, needed: WordSelection? = null): Work {
+        loading?.takeIf { it.request == request && it.job.isActive }?.let {
+            if (!speculative) it.speculative = false
+            if (needed != null) it.priority.value = needed
+            return it
         }
         cancelPending()
         idle?.cancel()
-        val result = app.async {
+        val progress = MutableStateFlow(Progress(pages[request]))
+        val priority = MutableStateFlow(needed)
+        val job = app.launch(start = CoroutineStart.LAZY) {
             try {
                 worker.withLock {
-                    withContext(Dispatchers.IO) { calculate(request, document, paging) }
-                }.also { pages[request] = it }
+                    withContext(Dispatchers.IO) {
+                        calculate(request, document, paging, priority) { page ->
+                            withContext(Dispatchers.Main.immediate) {
+                                pages[request] = page
+                                progress.value = Progress(page)
+                            }
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                progress.value = progress.value.copy(cancelled = true)
+                throw cancelled
+            } catch (error: Exception) {
+                // Never log document contents or exceptional messages from the reader.
+                android.util.Log.w("TuturiumTranslate", "page=${request.page} error=${error.javaClass.simpleName}")
+                val problem = error as? TranslationUnavailable ?: TranslationUnavailable(
+                    "Mesin terjemahan tidak dapat memproses bagian ini. Coba lagi."
+                )
+                progress.value = progress.value.copy(error = problem)
             } finally {
-                if (loading?.request == request || loading == null) {
+                if (loading?.progress === progress || loading == null) {
+                    idle?.cancel()
                     idle = app.launch {
                         delay(90_000)
                         worker.withLock { withContext(Dispatchers.IO) { closeEngine() } }
@@ -183,13 +254,15 @@ internal class Translation private constructor(private val context: Context) {
                 }
             }
         }
-        loading = Work(request, speculative, result)
-        return result
+        val work = Work(request, speculative, priority, progress, job)
+        loading = work
+        job.start()
+        return work
     }
 
     fun cancelPending() {
-        if (loading?.result?.isActive == true) {
-            loading?.result?.cancel()
+        if (loading?.job?.isActive == true) {
+            loading?.job?.cancel()
             if (nativeActive) NativeTranslation.cancel()
         }
         loading = null
@@ -250,21 +323,25 @@ internal class Translation private constructor(private val context: Context) {
     }
 
     private suspend fun calculate(request: TranslationRequest, document: ReadingDocument,
-        paging: TranslationPages): TranslatedPage {
+        paging: TranslationPages, priority: MutableStateFlow<WordSelection?>,
+        publish: suspend (TranslatedPage) -> Unit) {
+        val prepareStart = SystemClock.elapsedRealtime()
         val inputs = paging.sources(document, request.options, request.page)
+        val to = request.settings.target
+        val order = inputs.map(TranslationSource::start)
+        if (inputs.none { it.text.any(Char::isLetter) }) {
+            publish(TranslatedPage(request.page, inputs.map { it.translated(it.text) }, to, order, true))
+            return
+        }
         val pageSample = inputs.asSequence().map { it.text }.take(12).joinToString(" ").take(2_000)
         val from = request.settings.sourceOverride ?: identify(pageSample, 100, .74f)
             ?: source(request.bookId, request.stamp, document, request.settings)
             ?: throw TranslationUnavailable("Bahasa sumber belum dikenali. Pilih bahasa sumber.")
-        val to = request.settings.target
+        // Keep the existing language detection thresholds, cache identity and model input.
         val languagesByBlock = inputs.map { input ->
             request.settings.sourceOverride ?: identify(input.text.take(1_500), 100, .82f) ?: from
         }
-        if (inputs.zip(languagesByBlock).none { (input, language) ->
-                language != to && input.text.any(Char::isLetter)
-            }) return TranslatedPage(request.page, inputs.map { it.translated(it.text) }, from)
         val digest = model.state.value.digest
-            ?: throw TranslationUnavailable("Unduh model TranslateGemma untuk menerjemahkan.")
         val hash = MessageDigest.getInstance("SHA-256")
         hash.update("translate-v3|$digest|$from|$to|".toByteArray())
         for ((input, language) in inputs.zip(languagesByBlock)) {
@@ -273,42 +350,85 @@ internal class Translation private constructor(private val context: Context) {
             hash.update(input.text.toByteArray())
         }
         val cache = AtomicFile(File(cacheDir, hash.digest().hex()))
-        val saved = readCache(cache, inputs)
-        if (saved != null) return TranslatedPage(request.page, saved, from)
-        val memory = ActivityManager.MemoryInfo()
-        context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
-        if (memory.lowMemory || (handle == 0L && memory.availMem < 2_900_000_000L)) {
-            closeEngine()
-            throw TranslationUnavailable("Memori perangkat tidak cukup. Tutup aplikasi lain dan coba lagi.")
+        val outputs = readCache(cache, inputs.size) ?: MutableList<String?>(inputs.size) { null }
+        suspend fun snapshot() {
+            publish(TranslatedPage(request.page, outputs.mapIndexedNotNull { index, output ->
+                output?.let(inputs[index]::translated)
+            }, from, order, outputs.none { it == null }))
         }
-        val workers = threads.coerceAtMost(Runtime.getRuntime().availableProcessors())
-        val start = SystemClock.elapsedRealtime()
-        val ticket = NativeTranslation.epoch()
-        nativeActive = true
+        android.util.Log.d("TuturiumTranslate",
+            "page=${request.page} prepareMs=${SystemClock.elapsedRealtime() - prepareStart}")
+        if (outputs.any { it != null }) snapshot()
         val job = kotlin.coroutines.coroutineContext
-        job.ensureActive()
-        if (handle == 0L) handle = NativeTranslation.open(model.file.path, if (hot()) 1 else workers, ticket)
         val prefixes = mutableMapOf<String, ByteArray>()
-        val blocks = inputs.zip(languagesByBlock).map { (input, language) ->
-            job.ensureActive()
-            val translated = if (language == to || input.text.none(Char::isLetter)) input.text else {
-                val prefix = prefixes.getOrPut(language) { prompt(language, to).toByteArray() }
-                translate(input.text, prefix, if (hot()) 1 else workers, ticket).also { output ->
-                    if (output.trim() == input.text.trim() && input.text.count(Char::isLetter) >= 35)
-                        throw TranslationUnavailable("Model mengembalikan teks sumber. Coba lagi atau periksa bahasanya.")
-                    val outputLanguage = identify(output.take(2_000), 100, .80f)
+        try {
+            while (true) {
+                job.ensureActive()
+                val pivot = priority.value?.let { wanted -> inputs.indexOfFirst { it.contains(wanted) } } ?: -1
+                val index = (pivot.coerceAtLeast(0) until inputs.size).firstOrNull { outputs[it] == null }
+                    ?: outputs.indexOfFirst { it == null }.takeIf { it >= 0 }
+                    ?: break
+                val input = inputs[index]
+                val language = languagesByBlock[index]
+                val output = if (language == to || input.text.none(Char::isLetter)) input.text else {
+                    if (digest == null) throw TranslationUnavailable("Unduh model TranslateGemma untuk menerjemahkan.")
+                    val memory = ActivityManager.MemoryInfo()
+                    context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
+                    if (memory.lowMemory || (handle == 0L && memory.availMem < 2_900_000_000L)) {
+                        closeEngine()
+                        throw TranslationUnavailable("Memori perangkat tidak cukup. Tutup aplikasi lain dan coba lagi.")
+                    }
+                    val ticket = try {
+                        NativeTranslation.epoch()
+                    } catch (error: LinkageError) {
+                        throw TranslationUnavailable("Mesin TranslateGemma tidak tersedia di versi aplikasi ini.")
+                    }
+                    nativeActive = true
+                    job.ensureActive()
+                    val workers = if (hot()) 1 else threads.coerceIn(2, 4)
+                        .coerceAtMost(Runtime.getRuntime().availableProcessors())
+                    if (handle == 0L) {
+                        val loadStart = SystemClock.elapsedRealtime()
+                        try {
+                            handle = NativeTranslation.open(model.file.path, workers, ticket)
+                            check(handle != 0L)
+                        } catch (error: IllegalStateException) {
+                            job.ensureActive()
+                            throw TranslationUnavailable("Model TranslateGemma tidak dapat dimuat. Periksa ruang dan memori perangkat.")
+                        }
+                        android.util.Log.d("TuturiumTranslate",
+                            "modelLoadMs=${SystemClock.elapsedRealtime() - loadStart} workers=$workers")
+                    }
+                    val start = SystemClock.elapsedRealtime()
+                    val prefix = prefixes.getOrPut(language) { prompt(language, to).toByteArray() }
+                    val candidate = try {
+                        translate(input.text, prefix, workers, ticket)
+                    } catch (error: IllegalStateException) {
+                        job.ensureActive()
+                        throw TranslationUnavailable("Mesin terjemahan gagal pada bagian ${index + 1}. Coba lagi.")
+                    } catch (error: java.nio.charset.CharacterCodingException) {
+                        throw TranslationUnavailable("Teks terjemahan bagian ${index + 1} tidak valid. Coba lagi.")
+                    }
+                    val elapsed = SystemClock.elapsedRealtime() - start
+                    android.util.Log.d("TuturiumTranslate",
+                        "page=${request.page} block=$index inferenceMs=$elapsed chars=${input.text.length} workers=$workers")
+                    val sample = elapsed.toDouble() / input.text.length.coerceAtLeast(1)
+                    inferenceMsPerChar = inferenceMsPerChar?.let { it * .7 + sample * .3 } ?: sample
+                    if (candidate.trim() == input.text.trim() && input.text.count(Char::isLetter) >= 35)
+                        throw TranslationUnavailable("Bagian ${index + 1} masih berbahasa sumber. Coba lagi atau periksa pilihan bahasa.")
+                    val outputLanguage = identify(candidate.take(2_000), 100, .80f)
                     if (outputLanguage != null && outputLanguage != to)
-                        throw TranslationUnavailable("Hasil tidak sesuai bahasa tujuan. Periksa bahasa sumber.")
+                        throw TranslationUnavailable("Bagian ${index + 1} tidak sesuai bahasa tujuan. Periksa bahasa sumber.")
+                    candidate
                 }
+                job.ensureActive()
+                outputs[index] = output
+                writeCache(cache, outputs)
+                snapshot()
             }
-            input.translated(translated)
+        } finally {
+            nativeActive = false
         }
-        val length = inputs.sumOf { it.text.length }.coerceAtLeast(1)
-        val sample = (SystemClock.elapsedRealtime() - start).toDouble() / length
-        inferenceMsPerChar = inferenceMsPerChar?.let { it * .7 + sample * .3 } ?: sample
-        job.ensureActive()
-        writeCache(cache, blocks)
-        return TranslatedPage(request.page, blocks, from)
     }
 
     private fun translate(text: String, prefix: ByteArray, workers: Int, ticket: Long): String {
@@ -333,21 +453,19 @@ internal class Translation private constructor(private val context: Context) {
             "Please translate the following $source text into $target:\n\n\n"
     }
 
-    private fun readCache(file: AtomicFile, inputs: List<TranslationSource>): List<TranslationBlock>? =
+    private fun readCache(file: AtomicFile, count: Int): MutableList<String?>? =
         runCatching {
-            val array = JSONArray(file.readFully().decodeToString())
-            check(array.length() == inputs.size)
-            val blocks = inputs.mapIndexed { index, input -> input.translated(array.getString(index)) }
-            file.baseFile.setLastModified(System.currentTimeMillis())
-            blocks
+            decodeTranslationCache(file.readFully().decodeToString(), count).also {
+                file.baseFile.setLastModified(System.currentTimeMillis())
+            }
         }.getOrNull()
 
-    private fun writeCache(file: AtomicFile, blocks: List<TranslationBlock>) {
+    private fun writeCache(file: AtomicFile, outputs: List<String?>) {
         runCatching {
             check(cacheDir.isDirectory || cacheDir.mkdirs())
             val stream = file.startWrite()
             try {
-                stream.write(JSONArray(blocks.map { it.text }).toString().toByteArray())
+                stream.write(encodeTranslationCache(outputs).toByteArray())
                 file.finishWrite(stream)
             } catch (error: Exception) {
                 file.failWrite(stream)
@@ -367,4 +485,15 @@ internal class Translation private constructor(private val context: Context) {
         fun get(context: Context): Translation =
             instance ?: synchronized(this) { instance ?: Translation(context.applicationContext).also { instance = it } }
     }
+}
+
+/** A null slot is unfinished. An empty string is a completed silent block.
+ * The old all-string array format remains readable without conversion. */
+internal fun encodeTranslationCache(outputs: List<String?>): String =
+    JSONArray().apply { outputs.forEach { put(it ?: JSONObject.NULL) } }.toString()
+
+internal fun decodeTranslationCache(text: String, count: Int): MutableList<String?> {
+    val array = JSONArray(text)
+    check(array.length() == count)
+    return MutableList(count) { index -> if (array.isNull(index)) null else array.getString(index) }
 }

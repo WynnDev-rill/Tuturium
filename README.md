@@ -93,9 +93,9 @@ Di **Profil → Akun**, pilih **Masuk dengan Google**. Tuturium meminta izin Goo
 
 ## Katalog Buku
 
-Buka tab **Buku**, lalu **Ekstensi** untuk memilih katalog bawaan Project Gutenberg atau Standard Ebooks. Kedua katalog berisi pilihan buku klasik dan berkas EPUB dari penerbitnya. Sumber bisa dinonaktifkan dari menu yang sama. Setelah dipilih, cari berdasarkan judul atau penulis dan gunakan filter kategori. Tombol **Unduh** menyimpan berkas ke folder **Unduhan** perangkat lewat pengelola unduhan Android. Impor ke Perpustakaan dapat dilakukan terpisah dengan memilih berkas tersebut.
+Buka tab **Buku**, lalu **Ekstensi** untuk mengaktifkan, mengganti, atau menonaktifkan sumber. Katalog bawaan Project Gutenberg dan Standard Ebooks diambil dari sumber online, bukan dari daftar judul di APK. Cari judul atau penulis dan gunakan filter kategori. **Unduh** menyimpan berkas ke folder **Unduhan** melalui Android; impor ke Perpustakaan tetap dilakukan terpisah. Jika tidak ada berkas unduhan langsung tetapi tersedia halaman penerbit, pilih **Buka di situs**.
 
-Sumber tambahan dapat berupa tautan HTTPS ke katalog OPDS 1/2 atau katalog JSON sederhana. Untuk OPDS, sertakan jenis **Book** atau **Monograph**, atau ISBN, dan tautan akuisisi langsung. Pencarian mencakup halaman katalog yang telah dimuat. Katalog JSON sederhana memakai objek `books` berisi entri dengan `type: "book"`, `title`, dan `download`. Bidang tambahan yang didukung mencakup `author`, `categories`, `summary`, `cover`, dan `mime`.
+Sumber tambahan dapat berupa katalog OPDS 1/2 atau JSON yang dapat diakses lewat HTTPS. Pencarian memakai sumber jika didukung; untuk sumber lain, kotak pencarian hanya menyaring entri yang telah dimuat.
 
 Untuk mengimpor konektor versi 1, simpan konfigurasi seperti ini sebagai berkas `.json`. Ganti alamat contoh dengan alamat katalog Anda.
 
@@ -109,9 +109,9 @@ Untuk mengimpor konektor versi 1, simpan konfigurasi seperti ini sebagai berkas 
 
 ## Terjemahan offline
 
-Buka **Opsi pembaca → Terjemahan** untuk mengaktifkannya pada dokumen, memilih bahasa tujuan, dan mengunduh TranslateGemma 4B Q4_K_S (2,38 GB). Bahasa sumber dideteksi di perangkat dan bisa dikoreksi di menu yang sama. Untuk narasi, siapkan suara offline untuk bahasa tujuan. Pemutar menunjukkan status menunggu jika halaman terjemahan berikutnya belum siap.
+Buka **Opsi pembaca → Terjemahan** untuk mengaktifkannya pada dokumen, memilih bahasa tujuan, dan mengunduh TranslateGemma 4B Q4_K_S (2,38 GB). Bahasa sumber dideteksi di perangkat dan bisa dikoreksi di menu yang sama. Unduhan model tetap berjalan saat keluar dari layar pembaca atau menutup aplikasi secara biasa. Izinkan notifikasi Android untuk melihat progres, serta gunakan **Jeda** dan **Lanjutkan** untuk mempertahankan data unduhan. Tindakan paksa berhenti dari sistem dapat memutus proses. Model baru bisa dipakai setelah verifikasi selesai. Untuk narasi, siapkan suara offline untuk bahasa tujuan.
 
-Bobot model diunduh terpisah dari APK dan diverifikasi terhadap ukuran serta SHA-256 revisinya. PDF dan Teks berbagi hasil per halaman. PDF tetap dirender dari dokumen asli dan membuka panel terjemahan jika lapisan sejajar blok tidak muat. [Model GGUF](https://huggingface.co/bullerwins/translategemma-4b-it-GGUF) · [TranslateGemma](https://developers.googleblog.com/en/translategemma/) · [llama.cpp](https://github.com/ggml-org/llama.cpp/tree/b13093)
+Bobot model diunduh terpisah dari APK dan diverifikasi terhadap ukuran serta SHA-256 revisinya. PDF dan Teks berbagi hasil yang dikerjakan per blok dalam satu halaman. TTS dapat mulai setelah blok bacaan siap; hasil yang sudah selesai disimpan untuk percobaan ulang. PDF tetap dirender dari dokumen asli tanpa panel tambahan; hasil lengkap bisa dibuka di mode Teks. [Model GGUF](https://huggingface.co/bullerwins/translategemma-4b-it-GGUF) · [TranslateGemma](https://developers.googleblog.com/en/translategemma/) · [llama.cpp](https://github.com/ggml-org/llama.cpp/tree/b13093)
 
 ## Build dan pengujian
 
