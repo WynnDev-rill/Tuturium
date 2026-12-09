@@ -95,7 +95,7 @@ class TranslationReaderTest {
         val pages = TranslationPages(doc)
         val request = TranslationRequest("language-detection-test", 1, 0,
             TranslationSettings(enabled = true, target = "id"), ListeningOptions(), 0)
-        val unavailable = runCatching { translator.page(request, doc, pages) }.exceptionOrNull()
+        val unavailable = runCatching { translator.observePage(request, doc, pages, retry = false, onUpdate = {}) }.exceptionOrNull()
         assertTrue(unavailable is TranslationUnavailable)
         assertTrue(unavailable?.message.orEmpty().contains("Unduh model"))
         val before = NativeTranslation.epoch()
