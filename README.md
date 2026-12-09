@@ -93,7 +93,7 @@ Di **Profil → Akun**, pilih **Masuk dengan Google**. Tuturium meminta izin Goo
 
 ## Katalog Buku
 
-Buka tab **Buku**, lalu **Ekstensi** untuk mengaktifkan, mengganti, atau menonaktifkan sumber. Katalog bawaan Project Gutenberg dan Standard Ebooks diambil dari sumber online, bukan dari daftar judul di APK. Cari judul atau penulis dan gunakan filter kategori. **Unduh** menyimpan berkas ke folder **Unduhan** melalui Android; impor ke Perpustakaan tetap dilakukan terpisah. Jika tidak ada berkas unduhan langsung tetapi tersedia halaman penerbit, pilih **Buka di situs**.
+Buka **Pengaturan → Sumber buku → Sumber katalog** untuk menambahkan penyedia online. **Kelola sumber** memungkinkan pergantian sumber aktif, penghapusan dari daftar, dan penambahan katalog sendiri melalui URL HTTPS atau berkas JSON. **Buku** hanya menampilkan katalog sumber aktif, tanpa tombol Ekstensi. Pilihan awal mencakup Project Gutenberg, Standard Ebooks, Pustaka ASIS, Bunko, E-book Australia, Wolne Lektury (novel), Textos.info, dan Unglue.it (fiksi). Hasil pencarian menyebutkan batas katalog yang hanya mendukung pencarian pada hasil yang sudah dimuat. **Unduh** menyimpan file ke **Unduhan** Android; untuk penyedia seperti Pustaka ASIS, gunakan **Buka di situs**.
 
 Sumber tambahan dapat berupa katalog OPDS 1/2 atau JSON yang dapat diakses lewat HTTPS. Pencarian memakai sumber jika didukung; untuk sumber lain, kotak pencarian hanya menyaring entri yang telah dimuat.
 
