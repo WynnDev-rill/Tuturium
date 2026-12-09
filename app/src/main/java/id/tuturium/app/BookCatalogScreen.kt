@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Settings
@@ -288,6 +290,9 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
     var category by remember { mutableStateOf<String?>(null) }
     var filter by remember { mutableStateOf(false) }
     var genreQuery by rememberSaveable { mutableStateOf("") }
+    var languageFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var formatFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var sort by rememberSaveable { mutableStateOf("Urutan sumber") }
     var page by remember(requestUrl) { mutableStateOf<BookCatalogPage?>(null) }
     var visited by remember(requestUrl) { mutableStateOf(emptySet<String>()) }
     var pending by remember(requestUrl) { mutableStateOf(true) }
@@ -345,9 +350,27 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
         focus.clearFocus()
     }
     val localQuery = query.takeIf { !remoteSearch && path == null }.orEmpty()
-    val results = remember(page, category, localQuery, path) {
-        page?.books.orEmpty().filter { book ->
-            book.matches(localQuery, null) && (path != null || category == null || book.categories.any) { bookGenreLabel(it) == category })
+    val languageChoices = remember(page, languageFilter) {
+        (page?.books.orEmpty().flatMap { it.bookLanguages() } + listOfNotNull(languageFilter))
+            .distinct().sortedBy(::catalogLanguageLabel)
+    }
+    val formatChoices = remember(page, formatFilter) {
+        (page?.books.orEmpty().mapNotNull { it.format?.extension?.uppercase(Locale.ROOT) } +
+            listOfNotNull(formatFilter)).distinct().sorted()
+    }
+    val results = remember(page, category, localQuery, path, languageFilter, formatFilter, sort) {
+        val items = page?.books.orEmpty().filter { book ->
+            book.matches(localQuery, null) && (path != null ||
+                (category == null || book.categories.any { bookGenreLabel(it) == category }) &&
+                (languageFilter?.let { it in book.bookLanguages() } != false) &&
+                (formatFilter == null || book.format?.extension?.uppercase(Locale.ROOT) == formatFilter))
+        }
+        when (sort) {
+            "Judul A–Z" -> items.sortedBy { it.title.lowercase(Locale.ROOT) }
+            "Judul Z–A" -> items.sortedByDescending { it.title.lowercase(Locale.ROOT) }
+            "Penulis A–Z" -> items.sortedWith(compareBy<BookCatalogEntry> { it.authors.isBlank() }
+                .thenBy { it.authors.lowercase(Locale.ROOT) })
+            else -> items
         }
     }
     val sections = page?.sections.orEmpty()
@@ -384,7 +407,7 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
                         contentPadding = PaddingValues(horizontal = 12.dp)) {
                         Icon(Icons.Rounded.FilterList, null, Modifier.size(17.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Genre")
+                        Text("Kategori")
                     }
                     FilterChip(selected = selectedLabel == null, onClick = { chooseGenre(null) },
                         label = { Text("Semua") })
@@ -396,7 +419,8 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
                             label = { Text(option.label, maxLines = 1, overflow = TextOverflow.Ellipsis) })
                     }
                 }
-                if ((!remoteSearch && query.isNotBlank()) || category != null) {
+                if ((!remoteSearch && query.isNotBlank()) || category != null || languageFilter != null ||
+                    formatFilter != null || sort != "Urutan sumber") {
                     Text("Hanya pada buku yang sudah dimuat", color = colors.onSurfaceVariant,
                         style = MaterialTheme.typography.labelSmall)
                 }
@@ -423,7 +447,7 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
                 } else {
                     if (results.isEmpty() && sections.isEmpty()) {
                         Text(when {
-                            category != null || localQuery.isNotBlank() -> "Buku tidak ditemukan di halaman yang dimuat."
+                            category != null || languageFilter != null || formatFilter != null || localQuery.isNotBlank() -> "Buku tidak ditemukan di halaman yang dimuat."
                             remoteSearch && (submittedQuery.isNotBlank() || onlineCategory != null) && next == null -> "Tidak ada hasil dari sumber."
                             remoteSearch && (submittedQuery.isNotBlank() || onlineCategory != null) -> "Belum ada hasil di halaman ini."
                             else -> "Belum ada buku di bagian ini."
@@ -436,34 +460,106 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
         }
     }
     if (filter) TuturiumSheet(onDismissRequest = { filter = false }, containerColor = colors.surfaceContainer) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Genre buku", style = MaterialTheme.typography.titleLarge)
-            CompactCatalogSearch(genreQuery, "Ketik nama genre", { genreQuery = it.take(80) },
-                onSubmit = { focus.clearFocus() }, onClear = { genreQuery = "" })
-            val filtered = categories.filter { it.label.contains(genreQuery.trim(), ignoreCase = true) }
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp)) {
-                if (genreQuery.isBlank()) item {
-                    TextButton({ chooseGenre(null) }, Modifier.fillMaxWidth()) { Text("Semua genre") }
+        var draftGenre by remember { mutableStateOf(categories.firstOrNull { it.label == selectedLabel }) }
+        var draftLanguage by remember { mutableStateOf(languageFilter) }
+        var draftFormat by remember { mutableStateOf(formatFilter) }
+        var draftSort by remember { mutableStateOf(sort) }
+        var expanded by remember { mutableStateOf(false) }
+        val filteredGenres = categories.filter { it.label.contains(genreQuery.trim(), ignoreCase = true) }
+        val genres = if (expanded) filteredGenres else
+            (listOfNotNull(draftGenre) + filteredGenres.take(8)).distinctBy { it.label }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Kategori buku", style = MaterialTheme.typography.titleLarge)
+            Column(Modifier.fillMaxWidth().heightIn(max = 450.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                CatalogFilterChoice("Urutkan", draftSort,
+                    listOf("Urutan sumber", "Judul A–Z", "Judul Z–A", "Penulis A–Z")) { draftSort = it }
+                if (languageChoices.isNotEmpty()) {
+                    val labels = languageChoices.associateBy(::catalogLanguageLabel)
+                    CatalogFilterChoice("Bahasa", draftLanguage?.let(::catalogLanguageLabel) ?: "Semua bahasa",
+                        listOf("Semua bahasa") + labels.keys) { draftLanguage = labels[it] }
                 }
-                items(filtered, key = { it.label }) { option ->
-                    TextButton({ chooseGenre(option) }, Modifier.fillMaxWidth()) {
-                        Column(Modifier.fillMaxWidth()) {
-                            Text(option.label)
-                            if (option.online == null) Text("Hasil yang sudah dimuat",
-                                style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Genre dan topik", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    if (categories.size > 8) TextButton(onClick = {
+                        expanded = !expanded
+                        if (!expanded) genreQuery = ""
+                    }) { Text(if (expanded) "Ringkas" else "Lihat semua") }
+                }
+                if (expanded) CompactCatalogSearch(genreQuery, "Ketik nama genre", { genreQuery = it.take(80) },
+                    onSubmit = { focus.clearFocus() }, onClear = { genreQuery = "" })
+                if (categories.isEmpty()) Text("Belum ada genre dari sumber ini.",
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = draftGenre == null, onClick = { draftGenre = null },
+                        label = { Text("Semua") })
+                    genres.forEach { option ->
+                        FilterChip(selected = draftGenre?.label == option.label,
+                            onClick = { draftGenre = if (draftGenre?.label == option.label) null else option },
+                            label = { Text(option.label, maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                    }
+                }
+                if (expanded && filteredGenres.isEmpty()) Text("Genre tidak ditemukan.",
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                if (formatChoices.isNotEmpty()) {
+                    Text("Format unduhan", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = draftFormat == null, onClick = { draftFormat = null },
+                            label = { Text("Semua") })
+                        formatChoices.forEach { option ->
+                            FilterChip(selected = draftFormat == option, onClick = { draftFormat = option },
+                                label = { Text(option) })
                         }
                     }
                 }
-                if (filtered.isEmpty()) item {
-                    Text(if (genreQuery.isBlank()) "Sumber ini belum menyediakan genre."
-                        else "Genre tidak ditemukan.", Modifier.padding(12.dp),
-                        color = colors.onSurfaceVariant)
+                Text("Urutan, bahasa, dan format berlaku pada hasil yang sudah dimuat.",
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(onClick = {
+                    draftGenre = null; draftLanguage = null; draftFormat = null
+                    draftSort = "Urutan sumber"; genreQuery = ""
+                }, modifier = Modifier.weight(1f)) { Text("Reset") }
+                Button(onClick = {
+                    languageFilter = draftLanguage; formatFilter = draftFormat; sort = draftSort
+                    chooseGenre(draftGenre)
+                }, modifier = Modifier.weight(1f)) { Text("Terapkan") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CatalogFilterChoice(title: String, selected: String, choices: List<String>,
+    onSelect: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        Box {
+            OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)) {
+                Text(selected, Modifier.weight(1f))
+                Icon(Icons.Rounded.ArrowDropDown, null)
+            }
+            DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                choices.forEach { choice ->
+                    DropdownMenuItem(text = { Text(choice) }, onClick = {
+                        onSelect(choice); expanded = false
+                    })
                 }
             }
         }
     }
 }
+
+private fun BookCatalogEntry.bookLanguages() = language.orEmpty().split(',')
+    .map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotBlank() }
+
+private fun catalogLanguageLabel(code: String): String =
+    Locale.forLanguageTag(code).getDisplayLanguage(Locale.forLanguageTag("id"))
+        .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
+        .ifBlank { code }
 
 private data class BookGenreOption(val label: String, val online: OnlineBookCategory? = null)
 
