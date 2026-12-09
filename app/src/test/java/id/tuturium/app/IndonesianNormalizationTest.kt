@@ -6,6 +6,14 @@ import org.junit.Test
 class IndonesianNormalizationTest {
     private fun prepare(text: String) = PreparedSpeech(text, IntArray(text.length) { it }).normalizedForNarration()
 
+    @Test fun uppercaseWordsPreserveTtsFixAndOriginalOffsets() {
+        assertEquals(prepare("Gitar").text, prepare("GITAR").text)
+        assertArrayEquals(intArrayOf(0, 1, 2, 3, 4), prepare("GITAR").offsets)
+        assertEquals("ka pe ka", prepare("KPK").text)
+        assertEquals("Abad dua puluh satu", prepare("Abad XXI").text)
+        assertEquals("empat. Pendahuluan", prepare("IV. Pendahuluan").text)
+    }
+
     @Test fun countsMillionsAndLocalDecimalDigits() {
         assertEquals("satu juta delapan ratus tujuh puluh empat ribu seratus enam puluh satu",
             prepare("1.874.161").text)

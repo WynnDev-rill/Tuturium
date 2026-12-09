@@ -155,7 +155,6 @@ private fun NarrationPauseControl(label: String, value: Int, save: (Int) -> Unit
         onValueChangeFinished = { save(draft.toInt()) })
 }
 
-private val readerThemes = listOf("system" to "Ikuti perangkat", "light" to "Terang", "dark" to "Gelap")
 private val readerFonts = listOf(
     "sans" to "Sans sistem", "serif" to "Serif sistem", "mono" to "Monospace",
     "crimson" to "Crimson Pro", "comic" to "Comic Neue"
@@ -185,7 +184,6 @@ internal fun readerCursorColor(value: String, brand: Color): Color = when (value
 @Composable
 internal fun ReaderAppearanceSheet(model: TuturiumModel, dismiss: () -> Unit) {
     var page by remember { mutableStateOf("Tampilan") }
-    var themeMenu by remember { mutableStateOf(false) }
     TuturiumSheet(onDismissRequest = dismiss, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
             .padding(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
@@ -231,20 +229,6 @@ internal fun ReaderAppearanceSheet(model: TuturiumModel, dismiss: () -> Unit) {
                     }
                 }
                 else -> {
-                    Box {
-                        AppearanceChoice("Tema pemutar",
-                            readerThemes.firstOrNull { it.first == model.theme }?.second ?: "Ikuti perangkat") {
-                            themeMenu = true
-                        }
-                        TuturiumMenu(expanded = themeMenu, onDismissRequest = { themeMenu = false }) {
-                            for ((value, label) in readerThemes) {
-                                DropdownMenuItem(text = { Text(label) }, onClick = {
-                                    model.changeTheme(value)
-                                    themeMenu = false
-                                }, trailingIcon = { if (model.theme == value) Icon(Icons.Rounded.Check, "Terpilih") })
-                            }
-                        }
-                    }
                     AppearanceChoice("Warna sorotan",
                         cursorColors.firstOrNull { it.first == model.readerHighlight }?.second ?: "Tuturium"
                     ) { page = "Warna sorotan" }

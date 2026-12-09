@@ -61,7 +61,10 @@ private val typography = base.copy(
 )
 
 @Composable
-fun TuturiumTheme(mode: String, content: @Composable () -> Unit) {
-    val dark = mode == "dark" || (mode == "system" && isSystemInDarkTheme())
-    MaterialTheme(colorScheme = if (dark) Dark else Light, typography = typography, content = content)
+fun TuturiumTheme(content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = Dark, typography = typography, content = content)
 }
+
+@Composable
+internal fun readerPageColors(mode: String) =
+    if (mode == "dark" || (mode == "system" && isSystemInDarkTheme())) Dark else Light

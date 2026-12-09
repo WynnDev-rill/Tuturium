@@ -39,3 +39,9 @@ Speechify menyediakan penggeser vertikal di Android dan menjelaskan bahwa kenaik
 
 ## Perbaikan 1.3.15
 NaturalReader mendokumentasikan menu pemilihan teks dan OCR, bukan detail mesin internal: https://help.naturalreaders.com/en/articles/11511024-reading-and-listening-options-personal-version . Android API 35 menyediakan PdfRenderer.Page.selectContent untuk seleksi berbasis koordinat; gunakan PDFBox dan ML Kit sebagai alternatif: https://developer.android.com/reference/android/graphics/pdf/PdfRenderer.Page . LoudnessEnhancer memakai gain millibel dan kompresi puncak per audio session: https://developer.android.com/reference/android/media/audiofx/LoudnessEnhancer . Google TTS mendukung KEY_PARAM_SESSION_ID: https://developer.android.com/reference/android/speech/tts/TextToSpeech.Engine .
+
+## Sorotan dan waktu kata 1.3.32
+
+- [NaturalReader](https://help.naturalreaders.com/en/articles/11585617-display-and-reading-appearance-personal-version) membedakan sorotan kalimat dan kata serta memakai panel subtitle untuk mengikuti kata secara real time. [Speechify](https://speechify.com/blog/listening-features/) mendokumentasikan penanda saat mendengar serta navigasi dari kata yang dipilih. Dokumentasi tidak menjelaskan algoritme sinkronisasi internal mereka.
+- Tuturium menyambungkan sorotan kalimat dalam baris PDF, menjaga tint gelap rendah agar huruf tetap terbaca, dan membedakan kata aktif dengan garis bawah singkat.
+- [Android UtteranceProgressListener](https://developer.android.com/reference/android/speech/tts/UtteranceProgressListener#onRangeStart(java.lang.String,%20int,%20int,%20int)) memberi penanda waktu saat mesin mendukungnya. Jalur Supertonic menerbitkan cue kata yang ditaksir dari durasi bunyi, bobot suku kata, dan titik energi rendah; Media3 menentukan posisi yang aktif saat pemutaran, termasuk pada laju yang berubah. Audio dan pemenggalan sintesis tidak diubah.

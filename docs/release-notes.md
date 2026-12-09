@@ -1,3 +1,14 @@
+## Tuturium 1.3.32
+
+- Sorotan PDF mengikuti baris dan menjaga kontras huruf. Kata aktif punya garis bawah bergerak.
+- Supertonic memakai taksiran batas tiap kata dari suara dan posisi pemutar, tanpa mengubah audio. Android TTS tetap memakai penanda waktu mesin bila tersedia.
+
+## Tuturium 1.3.31
+
+- Judul, pencarian, menu, dan filter Perpustakaan tetap terlihat saat daftar buku dan folder digulir.
+- Tema pemutar hanya mengubah halaman ebook dalam mode Teks atau PDF. Menu, panel, dan navigasi aplikasi tetap gelap.
+- Ikon matahari/bulan di toolbar mengganti tema ebook langsung, menggantikan pilihan tema di panel Tampilan. Bookmark tetap di menu tiga titik.
+
 ## Tuturium 1.3.27
 
 - Tandai buku selesai dari menu tiga titik atau dengan menahan dokumen. Progres menjadi 100% dan centang hijau tampil di pustaka, tanpa menghapus markah.

@@ -4,6 +4,8 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,10 +29,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -115,6 +121,8 @@ fun Reader(model: TuturiumModel, book: Book, document: ReadingDocument, visible:
 private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDocument, playback: Playback,
     visible: Boolean, showSettings: () -> Unit) {
     val context = LocalContext.current
+    val pageColors = readerPageColors(model.readerTheme)
+    val darkPage = pageColors.background.luminance() < 0.4f
     val originalPdf = remember(book.id) {
         if (book.format == "PDF") Library.get(context).originalPdf(book.id) else null
     }
@@ -147,7 +155,7 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
     val timePosition = readingPosition(model, book, readingIndex,
         if (active) playback.offset else model.positionOffset, document)
     val layout = document.readerLayout
-    val pdfPasses = docxPreview?.firstPassByPage ?: layout.firstPassByPdfPage
+    val pdfPasses = remember(docxPreview, layout) { docxPreview?.firstPassByPage ?: layout.firstPassByPdfPage }
     val pdfWords = layout.pdfWords
     val isPlaying = active && playback.playing
     val isLoading = playback.bookId == book.id && playback.loading
@@ -238,7 +246,8 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
     }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = if (!hasPdfTab) 17.dp else 8.dp),
+        Row(Modifier.fillMaxWidth().testTag("reader-toolbar")
+            .padding(horizontal = 8.dp, vertical = if (!hasPdfTab) 17.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = model::closeReader, enabled = !model.savingReader) {
                 if (model.savingReader) CircularProgressIndicator(Modifier.size(23.dp), strokeWidth = 2.dp)
@@ -247,10 +256,9 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
             Text(book.title, modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.titleLarge,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            IconButton(onClick = { model.toggleBookmark(current) }) {
-                Icon(if (marked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                    if (marked) "Hapus markah" else "Simpan markah",
-                    tint = if (marked) Color(0xFFF23E3E) else MaterialTheme.colorScheme.onBackground)
+            IconButton(onClick = { model.changeReaderTheme(if (darkPage) "light" else "dark") }) {
+                Icon(if (darkPage) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                    if (darkPage) "Ganti ke tema ebook terang" else "Ganti ke tema ebook gelap")
             }
             IconButton(onClick = { panel = "menu" }) {
                 Icon(Icons.Rounded.MoreHoriz, "Opsi pembaca", Modifier.size(27.dp))
@@ -260,15 +268,19 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
         Column(Modifier.fillMaxSize()) {
         if (showPdf && pdfSource != null) {
             Box(Modifier.weight(1f)) {
-                OriginalPdfPages(pdfSource, docxPreview?.pageForPass(current) ?: document.pdfPageForPass(current), model.follow,
+                val spokenOffset = if (active) playback.range?.first ?: playback.offset else model.positionOffset
+                OriginalPdfPages(pdfSource, docxPreview?.pageForPass(current, spokenOffset)
+                    ?: document.pdfPageForPass(current), model.follow,
                     reading = isPlaying || isLoading, hasReadingPosition = active || book.position > 0 || book.wordOffset > 0 || current > 0, firstPassByPage = pdfPasses,
                     passesByPage = pdfWords, currentPass = current,
                     spokenRange = if (active) playback.range else if (current == book.position)
                         book.wordOffset..book.wordOffset else null,
                     highlightSentence = model.readerHighlightSentence,
-                    highlightColor = readerCursorColor(model.readerHighlight, MaterialTheme.colorScheme.primary),
+                    highlightColor = readerCursorColor(model.readerHighlight, pageColors.primary),
+                    darkPage = darkPage,
                     onReadWord = { model.playFromWord(book, it) },
-                    onVisiblePage = { visiblePdfPage = it })
+                    onVisiblePage = { visiblePdfPage = it }, docxPreview = docxPreview,
+                    activePassText = document.passes.getOrNull(current)?.text.takeIf { docxPreview != null })
             }
         } else if (showPdf && canPreviewDocx) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -278,14 +290,14 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                 }
             }
         } else {
-        val scheme = MaterialTheme.colorScheme
+        val scheme = pageColors
         val warm = model.readerPreset == "warm"
         val focusMode = model.readerPreset == "focus"
-        val dark = scheme.background.luminance() < 0.4f
+        val dark = darkPage
         val paper = if (!warm) scheme.background else if (dark) Color(0xFF28211B) else Color(0xFFFFF2DB)
         val ink = if (!warm) scheme.onBackground else if (dark) Color(0xFFF7E6D4) else Color(0xFF382719)
         LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth()
-            .background(paper),
+            .background(paper).testTag("reader-text-page"),
             contentPadding = PaddingValues(start = if (focusMode) 38.dp else 24.dp, end = if (focusMode) 38.dp else 24.dp, top = if (hasPdfTab) 32.dp else 17.dp, bottom = 17.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp)) {
             itemsIndexed(rows) { rowIndex, row ->
@@ -293,19 +305,19 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                     if (book.format == "PDF") {
                         Text(row.heading, modifier = Modifier.padding(top = 18.dp, bottom = 17.dp),
                             fontFamily = FontFamily.SansSerif, fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = scheme.onSurfaceVariant,
                             fontWeight = FontWeight.Medium)
                     } else {
                         Text(row.heading, style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.primary)
+                            color = scheme.primary)
                     }
                 } else {
                     val pass = row.passes.firstOrNull { it.index == current }?.value
-                    val wordColor = readerCursorColor(model.readerHighlight, MaterialTheme.colorScheme.primary)
-                    val sentenceColor = if (model.readerHighlight == "theme") MaterialTheme.colorScheme.primaryContainer
+                    val wordColor = readerCursorColor(model.readerHighlight, scheme.primary)
+                    val sentenceColor = if (model.readerHighlight == "theme") scheme.primaryContainer
                         else wordColor.copy(alpha = if (dark) 0.22f else 0.34f)
                     val highlightSentence = model.readerHighlightSentence
-                    val wordInk = if (model.readerHighlight == "theme") MaterialTheme.colorScheme.onPrimary
+                    val wordInk = if (model.readerHighlight == "theme") scheme.onPrimary
                         else Color(0xFF202020)
                     val resultRange = searchMatch?.takeIf { it.row == rowIndex }?.range
                     val spokenRange = if (active && pass != null) playback.range
@@ -345,6 +357,17 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                         }
                     }
                     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+                    // Move the active style immediately at each cue; animate only the
+                    // underline, so very short words do not inherit timing from the last one.
+                    val relativeWord = if (pass != null && spokenRange != null &&
+                        spokenRange.first in pass.text.indices && active && isPlaying) {
+                        (pass.offset + spokenRange.first)..(pass.offset + minOf(pass.text.lastIndex, spokenRange.last))
+                    } else null
+                    val wordReveal = if (relativeWord == null) null else remember { Animatable(1f) }
+                    LaunchedEffect(relativeWord) {
+                        wordReveal?.snapTo(.65f)
+                        wordReveal?.animateTo(1f, tween(70))
+                    }
                     LaunchedEffect(resultRange, layout) {
                         val result = resultRange ?: return@LaunchedEffect
                         val bounds = layout?.getBoundingBox(result.first) ?: return@LaunchedEffect
@@ -399,6 +422,27 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                     var anchor by remember(row) { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
                     Box(Modifier.fillMaxWidth().padding(bottom = if (row.paragraphEnd) 17.dp else 0.dp)) {
                     Text(highlighted, modifier = Modifier.fillMaxWidth()
+                        .drawWithContent {
+                            drawContent()
+                            val word = relativeWord ?: return@drawWithContent
+                            val textLayout = layout ?: return@drawWithContent
+                            val reveal = wordReveal?.value ?: 1f
+                            val first = word.first.coerceIn(row.text.indices)
+                            val last = word.last.coerceIn(first, row.text.lastIndex)
+                            for (line in textLayout.getLineForOffset(first)..textLayout.getLineForOffset(last)) {
+                                val start = maxOf(first, textLayout.getLineStart(line))
+                                val end = minOf(last, textLayout.getLineEnd(line, visibleEnd = true) - 1)
+                                if (end < start) continue
+                                val lead = textLayout.getBoundingBox(start)
+                                val tail = textLayout.getBoundingBox(end)
+                                val left = minOf(lead.left, tail.left)
+                                val right = maxOf(lead.right, tail.right)
+                                val y = (textLayout.getLineBaseline(line) + (2.dp).toPx())
+                                    .coerceAtMost(size.height - 1.dp.toPx())
+                                drawLine(wordInk, Offset(left, y), Offset(left + (right - left) * reveal, y),
+                                    strokeWidth = 1.dp.toPx(), cap = StrokeCap.Round)
+                            }
+                        }
                         .pointerInput(row) {
                         detectTapGestures(onTap = { point ->
                             layout?.getOffsetForPosition(point)?.let {

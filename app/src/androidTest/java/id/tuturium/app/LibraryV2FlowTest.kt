@@ -68,6 +68,35 @@ class LibraryV2FlowTest {
         }
     }
 
+    @Test fun libraryHeaderRemainsFixedWhileFoldersScroll() {
+        val context = compose.activity
+        val folders = (0..24).map { "$folderName %02d".format(java.util.Locale.ROOT, it) }
+        try {
+            folders.forEach { FolderStore.add(context, it) }
+            compose.onNodeWithText("Perpustakaan").performClick()
+            val list = compose.onNodeWithTag("library-document-list")
+            val search = compose.onNodeWithContentDescription("Cari dokumen")
+            val filter = compose.onNodeWithContentDescription("Filter perpustakaan")
+            val before = search.fetchSemanticsNode().boundsInRoot
+            val filterBefore = filter.fetchSemanticsNode().boundsInRoot
+            list.performScrollToKey("folder:${folders.last()}")
+            compose.onNodeWithText(folders.last()).assertIsDisplayed()
+            compose.onNodeWithText(folders.first()).assertIsNotDisplayed()
+            search.assertIsDisplayed()
+            filter.assertIsDisplayed()
+            compose.onNodeWithContentDescription("Buat folder").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Opsi perpustakaan").assertIsDisplayed()
+            compose.onNodeWithText("Buku").assertIsDisplayed()
+            compose.onNodeWithText("Folder").assertIsDisplayed()
+            org.junit.Assert.assertEquals(before, search.fetchSemanticsNode().boundsInRoot)
+            org.junit.Assert.assertEquals(filterBefore, filter.fetchSemanticsNode().boundsInRoot)
+            search.performClick()
+            compose.onNodeWithContentDescription("Tutup pencarian").assertIsDisplayed()
+        } finally {
+            folders.forEach { FolderStore.remove(context, it) }
+        }
+    }
+
     @Test fun menuChangesLayoutAndSearchKeepsLibraryVisible() {
         compose.onNodeWithText("Perpustakaan").performClick()
         compose.onNodeWithContentDescription("Opsi perpustakaan").performClick()

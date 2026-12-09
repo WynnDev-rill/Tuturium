@@ -6,8 +6,6 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.util.AtomicFile
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
@@ -109,11 +107,15 @@ class Library private constructor(context: Context) :
         require(document.passes.isNotEmpty()) { "Tidak ada teks yang dapat dibaca." }
         val id = UUID.randomUUID().toString()
         val file = documentFile(id)
-        val json = JSONArray()
-        document.sections.forEach { json.put(JSONObject().put("title", it.title).put("text", it.text)) }
         val output = file.startWrite()
         try {
-            output.write(json.toString().toByteArray(Charsets.UTF_8))
+            val writer = android.util.JsonWriter(output.writer(Charsets.UTF_8).buffered())
+            writer.beginArray()
+            for (section in document.sections) {
+                writer.beginObject().name("title").value(section.title).name("text").value(section.text).endObject()
+            }
+            writer.endArray()
+            writer.flush() // AtomicFile, not the writer, closes the underlying stream.
             file.finishWrite(output)
         } catch (error: Exception) {
             file.failWrite(output)
@@ -149,11 +151,27 @@ class Library private constructor(context: Context) :
 
     fun document(id: String): ReadingDocument {
         require(UUID.fromString(id).toString() == id)
-        val json = JSONArray(documentFile(id).readFully().toString(Charsets.UTF_8))
-        return ReadingDocument(List(json.length()) {
-            val item = json.getJSONObject(it)
-            Section(item.getString("title"), item.getString("text"))
-        })
+        val sections = documentFile(id).openRead().use { input ->
+            android.util.JsonReader(input.reader(Charsets.UTF_8).buffered()).use { reader ->
+                buildList {
+                    reader.beginArray()
+                    while (reader.hasNext()) {
+                        var title: String? = null
+                        var text: String? = null
+                        reader.beginObject()
+                        while (reader.hasNext()) when (reader.nextName()) {
+                            "title" -> title = reader.nextString()
+                            "text" -> text = reader.nextString()
+                            else -> reader.skipValue()
+                        }
+                        reader.endObject()
+                        add(Section(requireNotNull(title), requireNotNull(text)))
+                    }
+                    reader.endArray()
+                }
+            }
+        }
+        return ReadingDocument(sections)
     }
 
     internal suspend fun narrationDocument(id: String, detectLayout: Boolean): ReadingDocument {

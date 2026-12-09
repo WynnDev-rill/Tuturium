@@ -231,9 +231,6 @@ internal class OfflineAudio(
             finishPass()
             active = next
             onPass(next.pass)
-            next.audio.cues.firstOrNull()?.range?.let {
-                next.pass.speech.sourceRange(it)?.let(onRange)
-            }
         }
 
         engine.addListener(object : Player.Listener {
@@ -331,17 +328,22 @@ internal class OfflineAudio(
                     lastClip = clip
                     lastRange = null
                 }
+                var waitMs = 40L
                 if (clip != null && engine.isPlaying && engine.currentMediaItem?.mediaId == clip.id) {
-                    val cue = clip.audio.cues.lastOrNull { it.startMs <= engine.currentPosition }
-                    val range = cue?.range?.let {
-                        clip.pass.speech.sourceRange(it)
+                    val position = engine.currentPosition
+                    val index = clip.audio.cues.indexAt(position)
+                    val cue = clip.audio.cues.getOrNull(index)
+                    val range = cue?.range?.let(clip.pass.speech::sourceRange)
+                    clip.audio.cues.getOrNull(index + 1)?.let { next ->
+                        waitMs = ((next.startMs - position) / engine.playbackParameters.speed)
+                            .toLong().coerceIn(12L, 40L)
                     }
                     if (range != null && range != lastRange) {
                         lastRange = range
                         onRange(range)
                     }
                 }
-                delay(60)
+                delay(waitMs)
             }
         }
         fun bufferAtCapacity(): Boolean {

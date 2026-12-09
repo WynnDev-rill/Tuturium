@@ -399,7 +399,8 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
         prefs.getStringSet("favorite_voices", emptySet()).orEmpty().toSet()
     )
         private set
-    var theme by mutableStateOf(prefs.getString("theme", "dark") ?: "dark")
+    // Reuse the previous preference key so existing reading choices and backups survive.
+    var readerTheme by mutableStateOf(prefs.getString("theme", "dark") ?: "dark")
         private set
     var readerFont by mutableStateOf(prefs.getString("reader_font", "sans") ?: "sans")
         private set
@@ -444,7 +445,7 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
         settings = ReadingSettings.read(app)
         listeningOptions = ListeningOptions.read(app)
         favoriteVoices = prefs.getStringSet("favorite_voices", emptySet()).orEmpty().toSet()
-        theme = prefs.getString("theme", "dark") ?: "dark"
+        readerTheme = prefs.getString("theme", "dark") ?: "dark"
         fontSize = prefs.getFloat("font_size", 22f)
         follow = prefs.getBoolean("follow", listeningOptions.autoScroll)
         refresh()
@@ -981,8 +982,8 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
         TuturiumCloud.markDirty(app)
     }
 
-    fun changeTheme(value: String) {
-        theme = value
+    fun changeReaderTheme(value: String) {
+        readerTheme = value
         prefs.edit().putString("theme", value).apply()
         TuturiumCloud.markDirty(app)
     }

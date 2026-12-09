@@ -5,12 +5,14 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.BlendMode
@@ -36,7 +38,6 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.unit.IntOffset
@@ -79,8 +80,9 @@ import kotlinx.coroutines.withContext
 internal fun OriginalPdfPages(
     source: File, readingPage: Int, follow: Boolean, reading: Boolean, hasReadingPosition: Boolean,
     firstPassByPage: Map<Int, Int>, passesByPage: Map<Int, List<IndexedValue<Pass>>>,
-    currentPass: Int, spokenRange: IntRange?, highlightSentence: Boolean, highlightColor: Color,
-    onReadWord: (WordSelection) -> Unit, onVisiblePage: (Int) -> Unit = {}
+    currentPass: Int, spokenRange: IntRange?, highlightSentence: Boolean, highlightColor: Color, darkPage: Boolean,
+    onReadWord: (WordSelection) -> Unit, onVisiblePage: (Int) -> Unit = {},
+    docxPreview: DocxPagePreview? = null, activePassText: String? = null
 ) {
     val session = remember(source.path) { PdfPageSession(source) }
     DisposableEffect(session) {
@@ -102,6 +104,7 @@ internal fun OriginalPdfPages(
     }
 
     val target = readingPage.coerceIn(0, total - 1)
+    val pageStartWords = remember(docxPreview) { docxPreview?.firstWordByPage.orEmpty() }
     val list = rememberLazyListState(initialFirstVisibleItemIndex = target)
     val visiblePage by remember(list) {
         derivedStateOf {
@@ -163,7 +166,8 @@ internal fun OriginalPdfPages(
         if (!interacting) delay(900)
         indicatorExpanded = interacting
     }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(
+        if (darkPage) Color(0xFF0D0D0D) else Color(0xFFFAFAFA))) {
         val viewportWidth = constraints.maxWidth
         val viewportHeight = constraints.maxHeight
         val baseRenderWidth = (viewportWidth * 1.6f).toInt().coerceIn(720, 1600)
@@ -240,15 +244,15 @@ internal fun OriginalPdfPages(
             items(total, key = { it }) { index ->
                 val pass = firstPassByPage[index]
                 PdfPageImage(session, source, index, passesByPage[index].orEmpty(), onReadWord,
-                    currentPass, spokenRange, highlightSentence, highlightColor,
-                    viewportWidth, zoom, renderWidth, { horizontalOffset },
+                    currentPass, spokenRange, highlightSentence, highlightColor, darkPage,
+                    viewportWidth, zoom, renderWidth, { horizontalOffset }, docxPreview,
                     onActiveBand = { band -> if (index == target) activeBand = band }, onRead = pass
                     ?.takeUnless { reading && index == target }
                     ?.let { start ->
                         {
                             browsing = true
                             requestedPage = index
-                            onReadWord(WordSelection(start, 0))
+                            onReadWord(pageStartWords[index] ?: WordSelection(start, 0))
                         }
                     })
             }
@@ -256,7 +260,7 @@ internal fun OriginalPdfPages(
         PdfPageIndicator(visiblePage + 1, total, indicatorExpanded,
             Modifier.align(Alignment.TopEnd).padding(top = 39.dp, end = 10.dp))
         if (hasReadingPosition && awayFromReading && (browsing || !follow)) {
-            val snippet = passesByPage[target]?.firstOrNull { it.index == currentPass }?.value?.text.orEmpty()
+            val snippet = activePassText ?: passesByPage[target]?.firstOrNull { it.index == currentPass }?.value?.text.orEmpty()
             val offset = spokenRange?.first?.coerceIn(0, snippet.length) ?: 0
             val label = snippet.drop(offset).trimStart().substringBefore(' ').take(30).ifBlank { "Kembali ke bacaan" }
             val info = list.layoutInfo
@@ -341,9 +345,9 @@ internal fun pdfPanForZoom(offset: Float, width: Int, beforeX: Float, afterX: Fl
 @Composable
 private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
     passes: List<IndexedValue<Pass>>, onReadWord: (WordSelection) -> Unit,
-    currentPass: Int, spokenRange: IntRange?, highlightSentence: Boolean, highlightColor: Color,
+    currentPass: Int, spokenRange: IntRange?, highlightSentence: Boolean, highlightColor: Color, dark: Boolean,
     viewportWidth: Int, zoom: Float, renderWidth: Int, horizontalOffset: () -> Float,
-    onActiveBand: (Pair<Float, Float>?) -> Unit, onRead: (() -> Unit)?) {
+    docxPreview: DocxPagePreview?, onActiveBand: (Pair<Float, Float>?) -> Unit, onRead: (() -> Unit)?) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val read by rememberUpdatedState(onReadWord)
@@ -351,8 +355,6 @@ private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
     var selected by remember { mutableStateOf<PdfWordHit?>(null) }
     var anchor by remember { mutableStateOf(Offset.Zero) }
     var selectionJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    val colors = MaterialTheme.colorScheme
-    val dark = colors.background.luminance() < 0.4f
     val filter = remember(dark) {
         if (dark) ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
             -0.85f,0f,0f,0f,230f, 0f,-0.85f,0f,0f,230f,
@@ -365,14 +367,17 @@ private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
         }
         value = (rendered ?: value.first) to true
     }
-    var layer by remember(source, index, passes) { mutableStateOf<List<PdfWordHit>?>(null) }
+    var layer by remember(source, index, passes, docxPreview) { mutableStateOf<List<PdfWordHit>?>(null) }
     var ocrLayer by remember(source, index, passes) { mutableStateOf<List<PdfWordHit>?>(null) }
-    LaunchedEffect(source, index, passes) {
-        layer = withContext(Dispatchers.IO) { runCatching { readPdfWordHits(context, source, index, passes) }.getOrDefault(emptyList()) }
+    LaunchedEffect(source, index, passes, docxPreview) {
+        layer = withContext(Dispatchers.IO) {
+            runCatching { docxPreview?.words(index) ?: readPdfWordHits(context, source, index, passes) }
+                .getOrDefault(emptyList())
+        }
     }
     val bitmap = result.first
     LaunchedEffect(bitmap, layer, passes) {
-        if (bitmap != null && layer != null && ocrLayer == null &&
+        if (docxPreview == null && bitmap != null && layer != null && ocrLayer == null &&
             layer.orEmpty().none { it.selection != null } && passes.isNotEmpty()) {
             ocrLayer = withContext(Dispatchers.Default) { runCatching { ocrPdfWordHits(bitmap, passes) }.getOrDefault(emptyList()) }
         }
@@ -388,7 +393,7 @@ private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
                     onClick(label = "Baca halaman ini") { readPage?.invoke(); true }
                 }
                 Image(image, "Halaman PDF ${index + 1}", modifier = Modifier.fillMaxSize().then(action)
-                    .pointerInput(source, index, passes, ratio) {
+                    .pointerInput(source, index, passes, ratio, docxPreview) {
                         detectTapGestures(onTap = { readPage?.invoke() }, onLongPress = { point ->
                             val fittedWidth = minOf(size.width.toFloat(), size.height * ratio)
                             val fittedHeight = minOf(size.height.toFloat(), size.width / ratio)
@@ -399,13 +404,14 @@ private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
                             selectionJob?.cancel()
                             selectionJob = scope.launch {
                                 val hit = withContext(Dispatchers.IO) {
-                                    val hits = layer ?: runCatching { readPdfWordHits(context, source, index, passes) }
-                                        .getOrDefault(emptyList())
-                                    nearestPdfWord(hits, x, y) ?: runCatching {
+                                    val hits = layer ?: runCatching {
+                                        docxPreview?.words(index) ?: readPdfWordHits(context, source, index, passes)
+                                    }.getOrDefault(emptyList())
+                                    nearestPdfWord(hits, x, y) ?: if (docxPreview == null) runCatching {
                                         session.nativeWord(index, x, y, passes)
-                                    }.getOrNull()
+                                    }.getOrNull() else null
                                 }
-                                val resolved = if (hit?.selection != null) hit else {
+                                val resolved = if (docxPreview != null || hit?.selection != null) hit else {
                                     val recognized = ocrLayer ?: withContext(Dispatchers.Default) {
                                         runCatching { ocrPdfWordHits(bitmap, passes) }.getOrDefault(emptyList())
                                     }.also { ocrLayer = it }
@@ -425,33 +431,59 @@ private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
                     (layer.orEmpty() + ocrLayer.orEmpty()).distinctBy { it.selection ?: it }
                 }
                 val sentence = remember(hits, currentPass, highlightSentence) {
-                    if (highlightSentence) pdfHighlightWords(hits, currentPass, null) else emptyList()
+                    if (highlightSentence) pdfSentenceHighlightHits(hits, currentPass) else emptyList()
                 }
                 val words = remember(hits, currentPass, spokenRange) {
                     if (spokenRange != null) pdfHighlightWords(hits, currentPass, spokenRange) else emptyList()
                 }
                 val passHits = remember(hits, currentPass) { pdfHighlightWords(hits, currentPass, null) }
+                val sentenceBands = remember(sentence) { pdfHighlightBands(sentence) }
+                val wordBands = remember(words) { pdfHighlightBands(words) }
+                val wordReveal = remember { Animatable(1f) }
+                LaunchedEffect(wordBands) {
+                    if (wordBands.isNotEmpty()) {
+                        wordReveal.snapTo(.65f)
+                        wordReveal.animateTo(1f, tween(70))
+                    }
+                }
                 val bandHits = if (words.isNotEmpty()) words else passHits.take(1)
                 val band = if (bandHits.isEmpty()) null else bandHits.minOf { it.top } to bandHits.maxOf { it.bottom }
-                LaunchedEffect(band, currentPass) { if (passes.any { it.index == currentPass }) onActiveBand(band) }
+                LaunchedEffect(band, currentPass) {
+                    if (docxPreview != null || passes.any { it.index == currentPass }) onActiveBand(band)
+                }
                 Canvas(Modifier.matchParentSize()) {
                     val scale = minOf(size.width / bitmap.width, size.height / bitmap.height)
                     val width = bitmap.width * scale
                     val height = bitmap.height * scale
                     val dx = (size.width - width) / 2f
                     val dy = (size.height - height) / 2f
-                    fun paint(hit: PdfWordHit, color: Color) {
+                    fun paint(hit: PdfHighlightBand, alpha: Float, underline: Float = 0f) {
                         val l = hit.left.coerceIn(0f, 1f)
                         val r = hit.right.coerceIn(l, 1f)
                         val t = hit.top.coerceIn(0f, 1f)
                         val b = hit.bottom.coerceIn(t, 1f)
-                        drawRoundRect(color, topLeft = Offset(dx + l * width, dy + t * height),
-                            size = Size((r - l) * width, (b - t) * height), cornerRadius = CornerRadius(2.dp.toPx()),
+                        val x = dx + l * width
+                        val y = dy + t * height
+                        val w = (r - l) * width
+                        val h = (b - t) * height
+                        drawRoundRect(highlightColor.copy(alpha = alpha),
+                            topLeft = Offset(x, y), size = Size(w, h), cornerRadius = CornerRadius(2.dp.toPx()),
                             blendMode = if (dark) BlendMode.Screen else BlendMode.Multiply)
+                        if (underline > 0f) {
+                            val lineY = (y + h + 1.dp.toPx()).coerceAtMost(dy + height)
+                            drawLine(highlightColor, Offset(x, lineY), Offset(x + w * underline, lineY),
+                                strokeWidth = 1.25.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                        }
                     }
-                    sentence.forEach { paint(it, highlightColor.copy(alpha = .48f)) }
-                    words.forEach { paint(it, highlightColor.copy(alpha = .88f)) }
-                    selected?.let { paint(it, highlightColor.copy(alpha = .90f)) }
+                    // Dark PDF text must stay light on a low-luminance tint.
+                    sentenceBands.forEach { paint(it, if (dark) .12f else .16f) }
+                    wordBands.forEach {
+                        paint(it, if (dark) .18f else .36f, underline = wordReveal.value)
+                    }
+                    selected?.let {
+                        paint(PdfHighlightBand(it.left, it.top, it.right, it.bottom),
+                            if (dark) .15f else .28f, underline = 1f)
+                    }
                 }
                 Box(Modifier.align(Alignment.TopStart).offset {
                     IntOffset(anchor.x.roundToInt(), anchor.y.roundToInt())
