@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.UploadFile
@@ -284,6 +285,7 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
     val focus = LocalFocusManager.current
     val listState = rememberLazyListState()
     var selectedBook by remember { mutableStateOf<BookCatalogEntry?>(null) }
+    val ratingsSeen = remember { mutableStateMapOf<String, CatalogWorkRating>() }
     val routes = remember { mutableStateListOf<BookCatalogSection>() }
     val path = routes.lastOrNull()
     val remoteSearch = source.supportsOnlineSearch && path == null
@@ -363,9 +365,9 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
         (page?.books.orEmpty().flatMap { book -> book.availableFiles.map { it.format.label() } } +
             listOfNotNull(formatFilter)).distinct().sorted()
     }
-    val results = remember(page, category, localQuery, path, languageFilter, formatFilter, sort) {
+    val results = remember(page, category, localQuery, languageFilter, formatFilter, sort) {
         val items = page?.books.orEmpty().filter { book ->
-            book.matches(localQuery, null) && (path != null ||
+            book.matches(localQuery, null) && (
                 (category == null || book.categories.any { bookGenreLabel(it) == category }) &&
                 (languageFilter?.let { it in book.bookLanguages() } != false) &&
                 (formatFilter == null || book.availableFiles.any { it.format.label() == formatFilter }))
@@ -383,6 +385,7 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
     selectedBook?.let { book ->
         BookCatalogDetail(source, book, store, onBack = { selectedBook = null },
             onDownload = onDownload, onOpenSite = onOpenSite,
+            onRating = { isbn, rating -> ratingsSeen[isbn] = rating },
             onTopic = { topic ->
                 selectedBook = null
                 val option = categories.firstOrNull { it.label == topic } ?: BookGenreOption(topic)
@@ -451,7 +454,8 @@ private fun ActiveBookCatalog(source: BookSource, store: BookSources, visible: B
                 }
             }
             items(results, key = { "book:${it.key}" }) { book ->
-                BookCatalogCard(book, onDownload, onOpenSite) { selectedBook = book }
+                BookCatalogCard(book, onDownload, onOpenSite,
+                    catalogRatingIsbn(book.isbn)?.let { ratingsSeen[it] }) { selectedBook = book }
             }
             item {
                 if (pending) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 16.dp))
@@ -631,7 +635,7 @@ private fun CatalogCover(book: BookCatalogEntry, width: androidx.compose.ui.unit
 
 @Composable
 private fun BookCatalogCard(book: BookCatalogEntry, onDownload: (BookCatalogEntry) -> Unit,
-    onOpenSite: (String) -> Unit, onViewDetail: () -> Unit) {
+    onOpenSite: (String) -> Unit, rating: CatalogWorkRating?, onViewDetail: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(onClick = onViewDetail, modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp), color = colors.surfaceContainer) {
@@ -647,6 +651,7 @@ private fun BookCatalogCard(book: BookCatalogEntry, onDownload: (BookCatalogEntr
                 val metadata = book.metaLabels()
                 if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "),
                     style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                if (rating != null) CatalogRatingLabel(rating)
                 if (book.summary.isNotBlank()) Text(book.summary, style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Box(Modifier.align(Alignment.End)) {
@@ -658,11 +663,22 @@ private fun BookCatalogCard(book: BookCatalogEntry, onDownload: (BookCatalogEntr
     }
 }
 
+@Composable
+private fun CatalogRatingLabel(rating: CatalogWorkRating) {
+    val score = String.format(Locale.forLanguageTag("id-ID"), "%.1f", rating.average)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(Icons.Rounded.Star, contentDescription = null, modifier = Modifier.size(15.dp),
+            tint = MaterialTheme.colorScheme.tertiary)
+        Text("$score/5 · ${rating.count} penilaian · Open Library (karya)",
+            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BookCatalogDetail(source: BookSource, initial: BookCatalogEntry, store: BookSources,
     onBack: () -> Unit, onDownload: (BookCatalogEntry) -> Unit, onOpenSite: (String) -> Unit,
-    onTopic: (String) -> Unit) {
+    onRating: (String, CatalogWorkRating) -> Unit, onTopic: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     var detail by remember(initial.key) { mutableStateOf<BookCatalogEntry?>(null) }
@@ -673,6 +689,14 @@ private fun BookCatalogDetail(source: BookSource, initial: BookCatalogEntry, sto
     var summaryExpanded by rememberSaveable(initial.key) { mutableStateOf(false) }
     val book = detail ?: initial
     val site = book.site ?: initial.site
+    val isbn = catalogRatingIsbn(book.isbn ?: initial.isbn)
+    var rating by remember(isbn) { mutableStateOf<CatalogWorkRating?>(null) }
+    LaunchedEffect(isbn) {
+        if (isbn != null) {
+            rating = CatalogRatings.lookup(context.applicationContext, isbn)
+            rating?.let { onRating(isbn, it) }
+        }
+    }
     val tags = book.categories.map(::bookGenreLabel).filter(String::isNotBlank).distinct()
     BackHandler(onBack = onBack)
     LaunchedEffect(initial.detail, retry) {
@@ -767,6 +791,7 @@ private fun BookCatalogDetail(source: BookSource, initial: BookCatalogEntry, sto
                         }
                     }
                 }
+                rating?.let { CatalogRatingLabel(it) }
                 if (book.summary.isNotBlank()) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("Sinopsis", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
