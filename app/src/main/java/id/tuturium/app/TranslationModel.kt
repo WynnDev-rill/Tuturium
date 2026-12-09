@@ -28,6 +28,7 @@ internal object NativeTranslation {
     init { System.loadLibrary("tuturium_translation") }
     external fun epoch(): Long
     external fun cancel()
+    external fun generatedTokens(): Int
     external fun open(path: String, threads: Int, ticket: Long): Long
     external fun close(handle: Long)
     external fun translate(handle: Long, prefix: ByteArray, source: ByteArray, suffix: ByteArray,
