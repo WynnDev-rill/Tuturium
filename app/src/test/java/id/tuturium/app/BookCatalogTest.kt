@@ -216,4 +216,26 @@ class BookCatalogTest {
         assertEquals("https://pustaka.asis.id/katalog?collection=buku&page=2", page.next)
         assertEquals("https://pustaka.asis.id/katalog?collection=buku&q=Cerita+Rakyat", source.onlineSearch("Cerita Rakyat"))
     }
+    @Test fun genreLabelsCombineKnownTopicsAndKeepUnmappedSubjects() {
+        assertEquals("Kecerdasan Buatan (AI)", bookGenreLabel("Technology > Artificial Intelligence"))
+        assertEquals("Sejarah", bookGenreLabel("Historia"))
+        assertEquals("Biologi", bookGenreLabel("Biología"))
+        assertEquals("Historical novels", bookGenreLabel("Historical novels"))
+    }
+    @Test fun catalogKeepsDistinctSupportedFilesAndSourceEditionMetadata() {
+        val page = parseBookCatalog(
+            """{"books":[{"type":"Book","title":"Pride and Prejudice","language":"en","pages":432,
+                "publishedDate":"2002-12-31","publisher":"Penguin Classics","isbn":"9780141439518",
+                "downloads":[{"href":"/book.epub","type":"application/epub+zip"},
+                    {"href":"/book2.epub","type":"application/epub+zip"},
+                    {"href":"/book.pdf","type":"application/pdf"},
+                    {"href":"/sample.html","type":"text/html"}]}]}""", "https://books.example/catalog")
+        val book = page.books.single()
+        assertEquals(listOf(BookFileFormat.EPUB, BookFileFormat.PDF), book.availableFiles.map { it.format })
+        assertEquals("https://books.example/book.pdf", book.forDownload(book.availableFiles.last()).file)
+        assertEquals(2002, book.editionYear)
+        assertEquals(432, book.pages)
+        assertEquals("9780141439518", book.isbn)
+        assertEquals("Penguin Classics", book.publisher)
+    }
 }
