@@ -30,6 +30,7 @@ struct Session {
     jlong prefill_ms = 0;
     jlong decode_ms = 0;
     int prompt_tokens = 0;
+    bool hexagon = false;
 };
 
 jlong elapsed_ms(Clock::time_point start) {
@@ -113,6 +114,7 @@ Java_id_tuturium_app_NativeTranslation_open(JNIEnv *env, jobject, jstring path, 
     (void) initialized;
     auto session = std::make_unique<Session>();
     session->ticket = ticket;
+    session->hexagon = engine == 2;
     ggml_backend_dev_t device = nullptr;
     if (engine != 0 && backend_directory) {
         const char *directory = env->GetStringUTFChars(backend_directory, nullptr);
@@ -121,8 +123,10 @@ Java_id_tuturium_app_NativeTranslation_open(JNIEnv *env, jobject, jstring path, 
             setenv("GGML_OPENCL_KERNEL_CACHE_DIR", directory, 1);
         } else if (engine == 2) {
             setenv("GGML_HEXAGON_LIBHTP_DIR", directory, 1);
-            // Avoid HMX's default W8A8 activation quantization for translations.
-            setenv("GGML_HEXAGON_MM_SELECT", "2", 1);
+            // The v73 HMX path can corrupt output (llama.cpp #31645).
+            // Keep offloading to Hexagon, using HVX instead of HMX.
+            setenv("GGML_HEXAGON_NHMX", "0", 1);
+            setenv("GGML_HEXAGON_MM_SELECT", "1", 1);
         }
         env->ReleaseStringUTFChars(backend_directory, directory);
         if (engine == 1) {
@@ -241,7 +245,11 @@ Java_id_tuturium_app_NativeTranslation_translate(JNIEnv *env, jobject, jlong han
             decode(session, &token, 1);
             generated_tokens.fetch_add(1, std::memory_order_relaxed);
         }
-        // Never accept partial generations. Let the client split and retry.
+        // Report a missing end token separately from a prompt that needs splitting.
+        if (session.hexagon) {
+            throw std::runtime_error("Batas token tercapai sebelum terjemahan selesai.");
+        }
+        // CPU and GPU keep the existing split-and-retry behavior.
         return nullptr;
     } catch (const std::exception &error) {
         session.cached_prefix.clear();
