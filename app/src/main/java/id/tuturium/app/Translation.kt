@@ -47,6 +47,9 @@ internal class Translation private constructor(private val context: Context) {
     private val prefs = context.getSharedPreferences("translation", Context.MODE_PRIVATE)
     private val changesMutable = MutableStateFlow(0)
     val changes = changesMutable.asStateFlow()
+    // Publish only real worker activity, not merely an incomplete viewport.
+    private val workingMutable = MutableStateFlow<TranslationRequest?>(null)
+    val working = workingMutable.asStateFlow()
 
     val languages: Map<String, String> by lazy {
         context.assets.open("translation/languages.tsv").bufferedReader().useLines { lines ->
@@ -225,13 +228,18 @@ internal class Translation private constructor(private val context: Context) {
         val job = app.launch(start = CoroutineStart.LAZY) {
             try {
                 worker.withLock {
-                    withContext(Dispatchers.IO) {
-                        calculate(request, document, paging, priority) { page ->
-                            withContext(Dispatchers.Main.immediate) {
-                                pages[request] = page
-                                progress.value = Progress(page)
+                    workingMutable.value = request
+                    try {
+                        withContext(Dispatchers.IO) {
+                            calculate(request, document, paging, priority) { page ->
+                                withContext(Dispatchers.Main.immediate) {
+                                    pages[request] = page
+                                    progress.value = Progress(page)
+                                }
                             }
                         }
+                    } finally {
+                        workingMutable.value = null
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -266,6 +274,7 @@ internal class Translation private constructor(private val context: Context) {
             if (nativeActive) NativeTranslation.cancel()
         }
         loading = null
+        workingMutable.value = null
     }
 
     fun releaseViewport(bookId: String) {
@@ -358,7 +367,8 @@ internal class Translation private constructor(private val context: Context) {
         }
         android.util.Log.d("TuturiumTranslate",
             "page=${request.page} prepareMs=${SystemClock.elapsedRealtime() - prepareStart}")
-        if (outputs.any { it != null }) snapshot()
+        // Publish the actual page denominator before the first block finishes.
+        snapshot()
         val job = kotlin.coroutines.coroutineContext
         val prefixes = mutableMapOf<String, ByteArray>()
         try {
