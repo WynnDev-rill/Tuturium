@@ -1,3 +1,9 @@
+## Tuturium 1.3.38
+
+- Cadangan terjemahan bertambah sesuai kecepatan baca dan waktu inferensi terukur. Aplikasi membatasi persiapan saat perangkat panas.
+- Supertonic meneruskan hasil dari beberapa halaman ke antrean audio yang sama. TranslateGemma 4B Q4_K_S memakai kembali awal prompt yang identik jika masih tersedia di cache.
+- Termasuk pilihan beberapa sumber Buku dan kontrol terjemahan dari 1.3.37.
+
 ## Tuturium 1.3.37
 
 - Kelola beberapa sumber katalog secara bersamaan, dengan checkbox, pilihan aktifkan/nonaktifkan semua, dan migrasi otomatis sumber lama. Di tab Buku, pilih katalog aktif lewat chip sumber.

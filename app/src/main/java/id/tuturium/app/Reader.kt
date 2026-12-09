@@ -223,7 +223,7 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
             translator.observePage(translationRequest, document, pages, retry) { translatedPage = it }
             if (!audioOwnsPage) {
                 delay(300)
-                pages.next(page)?.let { translator.prefetch(translationRequest.copy(page = it), document, pages, 0.0) }
+                pages.next(page)?.let { translator.prefetch(translationRequest.copy(page = it), document, pages) }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
