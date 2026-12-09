@@ -10,6 +10,7 @@
 
 namespace {
 std::atomic<int64_t> epoch{0};
+std::atomic<int> generated_tokens{0};
 constexpr int context_length = 4096;
 constexpr int batch_size = 192;
 
@@ -59,9 +60,15 @@ Java_id_tuturium_app_NativeTranslation_epoch(JNIEnv *, jobject) { return epoch.l
 extern "C" JNIEXPORT void JNICALL
 Java_id_tuturium_app_NativeTranslation_cancel(JNIEnv *, jobject) { ++epoch; }
 
+extern "C" JNIEXPORT jint JNICALL
+Java_id_tuturium_app_NativeTranslation_generatedTokens(JNIEnv *, jobject) {
+    return generated_tokens.load(std::memory_order_relaxed);
+}
+
 extern "C" JNIEXPORT jlong JNICALL
 Java_id_tuturium_app_NativeTranslation_open(JNIEnv *env, jobject, jstring path, jint threads,
                                            jlong ticket) {
+    generated_tokens.store(0, std::memory_order_relaxed);
     static const bool initialized = [] { llama_backend_init(); return true; }();
     (void) initialized;
     const char *name = env->GetStringUTFChars(path, nullptr);
@@ -104,6 +111,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL
 Java_id_tuturium_app_NativeTranslation_translate(JNIEnv *env, jobject, jlong handle,
                                                 jbyteArray prefix, jbyteArray input,
                                                 jbyteArray suffix, jint threads, jlong ticket) {
+    generated_tokens.store(0, std::memory_order_relaxed);
     auto &session = *reinterpret_cast<Session *>(handle);
     session.ticket = ticket;
     try {
@@ -138,6 +146,7 @@ Java_id_tuturium_app_NativeTranslation_translate(JNIEnv *env, jobject, jlong han
             if (size < 0) throw std::runtime_error("Keluaran token tidak valid.");
             result.append(piece, size);
             decode(session, &token, 1);
+            generated_tokens.fetch_add(1, std::memory_order_relaxed);
         }
         // Never accept partial generations. Let the client split and retry.
         return nullptr;
