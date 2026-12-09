@@ -79,19 +79,141 @@ class BookCatalogTest {
         }
     }
 
-    @Test fun bundledSourcesContainBooksAndEveryLocalCoverExists() {
-        val assets = File("src/main/assets/book-catalog")
-        for (name in listOf("gutenberg", "standard")) {
-            val data = assets.resolve("$name.json").readText()
-            val page = parseBookCatalog(data, null)
-            assertTrue(page.books.size >= 8)
-            assertEquals(page.books.size, page.books.map { it.file }.distinct().size)
-            assertTrue(page.books.all { it.cover != null && it.format == BookFileFormat.EPUB })
-            val local = org.json.JSONObject(data).getJSONArray("books")
-            for (i in 0 until local.length()) {
-                val cover = local.getJSONObject(i).optString("coverAsset")
-                if (cover.isNotEmpty()) assertTrue(assets.resolve("covers/$cover").isFile)
-            }
+    @Test fun customConnectorSearchIsOptInAndEncodesQueryParameters() {
+        val source = readBookConnector("""{"version":1,"catalogUrl":"https://books.example/opds",
+          "searchUrl":"?mode=books&search={query}"}""")
+        assertTrue(source.supportsOnlineSearch)
+        assertEquals("https://books.example/opds?mode=books&search=A%26B+%E6%9C%AC", source.onlineSearch("A&B 本"))
+        assertThrows(IllegalArgumentException::class.java) {
+            readBookConnector("""{"version":1,"catalogUrl":"https://books.example/opds",
+              "searchUrl":"https://other.example/?q={query}"}""")
         }
+    }
+
+    @Test fun builtInConnectorsSearchSourceServersAndShipNoCatalogAssets() {
+        val gutenberg = builtInBookSources.single { it.id == "gutenberg" }
+        val standard = builtInBookSources.single { it.id == "standard" }
+        assertEquals(8, builtInBookSources.map { it.id }.distinct().size)
+        assertEquals("gutenberg", gutenberg.id)
+        assertEquals("standard", standard.id)
+        assertEquals("https://www.gutenberg.org/ebooks/search.opds/?query=Three+Kingdoms&filetype=epub.images",
+            gutenberg.onlineSearch(" Three Kingdoms "))
+        assertEquals("https://standardebooks.org/ebooks?query=Sun+Tzu&tags%5B%5D=nonfiction",
+            standard.onlineSearch("Sun Tzu", "nonfiction"))
+        assertFalse(File("src/main/assets/book-catalog").exists())
+        assertNull(connectorFromUrl("https://books.example/opds").onlineSearch("novel"))
+    }
+
+    @Test fun gutenbergRemoteResultsLinkToOneDetailFeedBeforeOfferingDownload() {
+        val base = "https://www.gutenberg.org/ebooks/search.opds/?query=Three+Kingdoms"
+        val listing = parseBookCatalog("""
+            <feed>
+              <link rel="next" href="?query=Three+Kingdoms&amp;start_index=26"/>
+              <entry><title>Subjects</title><link rel="subsection" type="application/atom+xml" href="/ebooks/subjects/search.opds/?query=Three+Kingdoms"/></entry>
+              <entry><title>San kuo; or, Romance of the three kingdoms (volume 1 of 2)</title>
+                <content type="text">Guanzhong Luo</content>
+                <link rel="subsection" type="application/atom+xml;profile=opds-catalog" href="/ebooks/77416.opds"/>
+                <link rel="http://opds-spec.org/image/thumbnail" href="data:image/png;base64,data"/>
+              </entry>
+              <entry><title>Audio: Vanity Fair</title><link rel="subsection" type="application/atom+xml" href="/ebooks/43.opds"/></entry>
+            </feed>
+        """.trimIndent(), base, BookProvider.GUTENBERG)
+        val book = listing.books.single()
+        assertEquals("Guanzhong Luo", book.authors)
+        assertNull(book.file)
+        assertEquals("https://www.gutenberg.org/ebooks/77416.opds", book.detail)
+        assertEquals("https://www.gutenberg.org/ebooks/77416", book.site)
+        assertEquals("https://www.gutenberg.org/ebooks/search.opds/?query=Three+Kingdoms&start_index=26", listing.next)
+        assertEquals("Subjects", listing.sections.single().name)
+
+        val details = parseBookCatalog("""
+            <feed><link rel="alternate" type="text/html" href="/ebooks/77416"/>
+              <entry><title>San kuo</title><dcterms:language>en</dcterms:language>
+                 <category scheme="http://purl.org/dc/terms/DCMIType" term="Text"/>
+                 <category scheme="http://purl.org/dc/terms/LCSH" term="Fiction"/>
+                 <link type="application/epub+zip" rel="http://opds-spec.org/acquisition" href="/ebooks/77416.epub.images"/>
+              </entry>
+              <entry><title>Monthly journal</title><category scheme="http://purl.org/dc/terms/DCMIType" term="Text"/>
+                  <category term="Periodicals"/>
+                  <link type="application/epub+zip" rel="http://opds-spec.org/acquisition" href="/ebooks/39.epub.images"/>
+              </entry>
+            </feed>
+        """.trimIndent(), book.detail, BookProvider.GUTENBERG).books.single()
+        assertEquals("en", details.language)
+        assertEquals(listOf("Fiction"), details.categories)
+        assertEquals("https://www.gutenberg.org/ebooks/77416.epub.images", details.file)
+    }
+
+    @Test fun standardPublicSearchParsesBooksCategoriesAndPagination() {
+        val result = parseBookCatalog("""
+            <html><main class="ebooks" typeof="schema:SearchResultsPage">
+              <form rel="search"><select name="tags[]"><option value="nonfiction">Nonfiction</option></select></form>
+              <ol class="ebooks-list grid">
+               <li typeof="schema:Book" about="/ebooks/sun-tzu/the-art-of-war/lionel-giles">
+                <img property="schema:image" src="/images/covers/war.jpg"/>
+                <p><a><span property="schema:name">The Art of War</span></a></p>
+                <p property="schema:author"><span property="schema:name">Sun Tzu</span></p>
+               </li>
+               <li typeof="schema:ScholarlyArticle" about="/not-a-book"><p><a><span property="schema:name">Paper</span></a></p></li>
+              </ol><nav class="pagination"><a rel="next" href="/ebooks?page=2">Next</a></nav>
+            </main></html>
+        """.trimIndent(), "https://standardebooks.org/ebooks?query=Sun+Tzu", BookProvider.STANDARD)
+        val book = result.books.single()
+        assertEquals("The Art of War", book.title)
+        assertEquals("Sun Tzu", book.authors)
+        assertEquals("https://standardebooks.org/images/covers/war.jpg", book.cover)
+        assertEquals(book.site, book.detail)
+        assertNull(book.file)
+        assertEquals("https://standardebooks.org/ebooks?page=2", result.next)
+        assertEquals(listOf(OnlineBookCategory("nonfiction", "Nonfiction")), result.onlineCategories)
+    }
+
+    @Test fun siteOnlyBookPreservesMetadataButNotPurchaseOrSampleLinks() {
+        val page = parseBookCatalog("""
+            {"publications":[{"metadata":{"title":"A Novel","@type":"https://schema.org/Book",
+                  "language":["en","id"],"numberOfPages":219},"links":[
+                  {"rel":"alternate","href":"novel.html","type":"text/html"},
+                  {"rel":"http://opds-spec.org/acquisition/buy","href":"pay.epub","type":"application/epub+zip"},
+                  {"rel":"http://opds-spec.org/acquisition/sample","href":"sample.epub","type":"application/epub+zip"}
+            ]}]}
+        """.trimIndent(), "https://books.example/feed")
+        val book = page.books.single()
+        assertEquals("https://books.example/novel.html", book.site)
+        assertEquals("en, id", book.language)
+        assertEquals(219, book.pages)
+        assertNull(book.file)
+    }
+
+    @Test fun wolneNovelsAcceptsVerifiedLegacyHostAndExcludesPeriodicals() {
+        val base = builtInBookSources.first { it.id == "wolne" }.url
+        val page = parseBookCatalog(
+            """<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/" xml:lang="pl">
+                <entry><title>Małe kobietki</title><link rel="http://opds-spec.org/acquisition"
+                    type="application/epub+zip" href="http://wolnelektury.pl/media/book/epub/alcott-male-kobietki.epub"/></entry>
+                <entry><title>Journal: fake</title><dc:type>Journal</dc:type>
+                    <link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="/bad.epub"/></entry>
+            </feed>""", base, BookProvider.WOLNE_NOVELS)
+        assertEquals("https://wolnelektury.pl/media/book/epub/alcott-male-kobietki.epub", page.books.single().file)
+        assertEquals("pl", page.books.single().language)
+    }
+
+    @Test fun asisCatalogKeepsBookCardsAndSendsUsersToProvider() {
+        val source = builtInBookSources.first { it.id == "asis" }
+        val page = parseBookCatalog(
+            """<div class="pk-catalog-results">
+                <a class="pk-book" href="/buku/budi/cerita"><h3>Cerita Nusantara</h3>
+                    <div class="pk-badges"><span>PDF</span></div></a>
+                <a class="pk-book" href="/buku/budi/cerita--video"><h3>Video</h3>
+                    <div class="pk-badges"><span>Video</span></div></a>
+                <a class="pk-book" href="/konten/report"><h3>Laporan bulanan</h3>
+                    <div class="pk-badges"><span>Buku</span></div></a></div>
+                <div class="pk-pagination"><a rel="next" href="?collection=buku&amp;page=2">Berikutnya</a></div>""",
+            source.url, source.provider)
+        val book = page.books.single()
+        assertEquals("Cerita Nusantara", book.title)
+        assertEquals("https://pustaka.asis.id/buku/budi/cerita", book.site)
+        assertNull(book.file)
+        assertEquals("https://pustaka.asis.id/katalog?collection=buku&page=2", page.next)
+        assertEquals("https://pustaka.asis.id/katalog?collection=buku&q=Cerita+Rakyat", source.onlineSearch("Cerita Rakyat"))
     }
 }

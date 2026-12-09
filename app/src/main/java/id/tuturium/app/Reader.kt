@@ -208,7 +208,8 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
     var translationMessage by remember(translationRequest, translationModel.digest, translationRevision) {
         mutableStateOf<String?>(null)
     }
-    var retryTranslation by remember { mutableIntStateOf(0) }
+    var retryTranslation by remember(translationRequest) { mutableIntStateOf(0) }
+    var requestedRetry by remember(translationRequest) { mutableIntStateOf(0) }
     LaunchedEffect(visible, paging, translationRequest, translationModel.digest, translationRevision,
         retryTranslation, audioOwnsPage) {
         val pages = paging ?: return@LaunchedEffect
@@ -216,7 +217,9 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
         translationMessage = null
         try {
             if (!audioOwnsPage) delay(180)
-            translatedPage = translator.page(translationRequest, document, pages)
+            val retry = retryTranslation != requestedRetry
+            requestedRetry = retryTranslation
+            translator.observePage(translationRequest, document, pages, retry) { translatedPage = it }
             if (!audioOwnsPage) {
                 delay(300)
                 pages.next(page)?.let { translator.prefetch(translationRequest.copy(page = it), document, pages, 0.0) }
@@ -228,10 +231,12 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                 ?: "Terjemahan gagal. Coba lagi."
         }
     }
-    val translatedBlock = translatedPage?.blocks?.firstOrNull { current in it.passes }
-        ?: translatedPage?.blocks?.firstOrNull { it.text.isNotBlank() }
-    var translatedOverlayFits by remember(page, translatedBlock) { mutableStateOf(false) }
-    val waitingTranslation = translationIssue ?: translationMessage ?: playback.translationStatus.takeIf { active }
+    val requestedWord = WordSelection(current, if (active) playback.offset else model.positionOffset)
+    val translatedBlock = translatedPage?.blocks?.firstOrNull { it.contains(requestedWord) }
+        ?: translatedPage?.blocks?.firstOrNull { it.text.isNotBlank() }.takeUnless { audioOwnsPage }
+    val translationError = translationIssue ?: translationMessage
+    val waitingTranslation = translationError ?: playback.translationStatus.takeIf { active }
+    val translating = translationEnabled && translationError == null && translatedPage?.complete != true
     fun changeTranslation(value: TranslationSettings) {
         if (translationSettings != value) {
             translator.write(book.id, value)
@@ -330,6 +335,13 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                 Icon(if (darkPage) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
                     if (darkPage) "Ganti ke tema ebook terang" else "Ganti ke tema ebook gelap")
             }
+            if (translationEnabled && showPdf) IconButton(onClick = { panel = "translationStatus" },
+                modifier = Modifier.testTag("reader-translation-status")) {
+                when {
+                    translationError != null -> Icon(Icons.Rounded.ErrorOutline, "Terjemahan: lihat masalah")
+                    else -> Icon(Icons.Rounded.Translate, "Buka detail terjemahan")
+                }
+            }
             IconButton(onClick = { panel = "menu" }) {
                 Icon(Icons.Rounded.MoreHoriz, "Opsi pembaca", Modifier.size(27.dp))
             }
@@ -353,22 +365,7 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                     docxPreview = docxPreview,
                     activePassText = document.passes.getOrNull(current)?.text.takeIf { docxPreview != null },
                     translationPage = page.takeIf { translationEnabled },
-                    translationBlock = translatedBlock,
-                    onTranslationOverlay = { translatedOverlayFits = it })
-            }
-            if (translationEnabled) {
-                if (!translatedOverlayFits || translatedBlock == null) {
-                    Surface(tonalElevation = 3.dp) {
-                        TranslationPageContent(translatedPage, page, waitingTranslation,
-                            translatedPage == null && waitingTranslation == null,
-                            current, null, model.follow, MaterialTheme.colorScheme.primary,
-                            model.fontSize.coerceIn(16f, 28f), Modifier.heightIn(max = 230.dp), compact = true,
-                            onRead = { model.playFromWord(book, it) })
-                    }
-                } else {
-                    TextButton(onClick = { showPdf = false }) { Text("Buka seluruh terjemahan di mode Teks") }
-                }
-                if (translationMessage != null) TextButton(onClick = { retryTranslation++ }) { Text("Coba lagi") }
+                    translationBlock = translatedBlock)
             }
         } else if (showPdf && canPreviewDocx) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -382,7 +379,7 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
             val prior = pages?.ranges?.keys?.lastOrNull { it < page }
             val next = pages?.next(page)
             TranslationPageContent(translatedPage, page, waitingTranslation,
-                translatedPage == null && waitingTranslation == null, current,
+                translating, current,
                 playback.translationRange.takeIf { active &&
                     playback.translationBlock == translatedBlock?.passes?.first }, model.follow,
                 readerCursorColor(model.readerHighlight, MaterialTheme.colorScheme.primary),
@@ -623,6 +620,17 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                 }
             }
         }
+        if (translationEnabled && visible && !searchOpen && translationError == null &&
+            (!showPdf || visiblePdfPage < 0 || visiblePdfPage == page)) {
+            key(translationRequest, translationModel.digest, translationRevision) {
+                val snapshot = translatedPage
+                TranslationProgressBadge(
+                    translationProgressPercent(snapshot?.blocks?.size ?: 0,
+                        snapshot?.order?.size ?: 0, snapshot?.complete == true),
+                    Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 9.dp)
+                )
+            }
+        }
         if (previewError) {
             Surface(Modifier.align(Alignment.TopCenter).padding(top = 37.dp, start = 16.dp, end = 16.dp),
                 shape = RoundedCornerShape(12.dp)) {
@@ -693,6 +701,18 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                 panel = null
             }
         }
+        "translationStatus" -> TuturiumDialog(onDismissRequest = { panel = null },
+            title = { Text("Terjemahan · Halaman ${page + 1}") },
+            text = {
+                Text(waitingTranslation ?: if (translating) "Menyiapkan bagian berikutnya…"
+                    else "Buka mode Teks untuk membaca seluruh hasil terjemahan.")
+            },
+            confirmButton = { TextButton(onClick = { showPdf = false; panel = null }) { Text("Buka mode Teks") } },
+            dismissButton = {
+                if (translationMessage != null) TextButton(onClick = { retryTranslation++; panel = null }) {
+                    Text("Coba lagi")
+                } else TextButton(onClick = { panel = null }) { Text("Tutup") }
+            })
         "translation" -> ReaderTranslationSheet(translator, translationSettings,
             translatedPage?.source ?: translationSource, detectingSource, ::changeTranslation, onDelete = {
                 if (active) ReadingService.command(context, ReadingService.TRANSLATION_CHANGED, book.id)

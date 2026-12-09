@@ -8,6 +8,12 @@ internal data class TranslationSettings(
 
 internal data class TranslationSource(val passes: IntRange, val text: String,
     val startOffset: Int = 0, val endOffset: Int? = null) {
+    val start: WordSelection get() = WordSelection(passes.first, startOffset)
+
+    fun contains(word: WordSelection): Boolean = word.passIndex in passes &&
+        (word.passIndex != passes.first || word.offset >= startOffset) &&
+        (word.passIndex != passes.last || endOffset?.let { word.offset < it } != false)
+
     fun translated(output: String) = TranslationBlock(passes, output, startOffset, endOffset)
 }
 internal data class TranslationBlock(val passes: IntRange, val text: String,
@@ -18,7 +24,33 @@ internal data class TranslationBlock(val passes: IntRange, val text: String,
         (word.passIndex != passes.first || word.offset >= startOffset) &&
         (word.passIndex != passes.last || endOffset?.let { word.offset < it } != false)
 }
-internal data class TranslatedPage(val number: Int, val blocks: List<TranslationBlock>, val source: String)
+internal data class TranslatedPage(
+    val number: Int,
+    val blocks: List<TranslationBlock>,
+    val source: String,
+    val order: List<WordSelection>,
+    val complete: Boolean
+) {
+    fun nextAfter(block: TranslationBlock): WordSelection? =
+        order.indexOf(block.start).takeIf { it >= 0 }?.let { order.getOrNull(it + 1) }
+
+    // Only hand existing TTS the contiguous prepared run. A later ready block
+    // must never cause it to jump over a pending or failed block.
+    fun readyAfter(block: TranslationBlock): List<TranslationBlock> = buildList {
+        val byStart = blocks.associateBy(TranslationBlock::start)
+        var next = nextAfter(block)
+        while (next != null) {
+            val ready = byStart[next] ?: break
+            add(ready)
+            next = nextAfter(ready)
+        }
+    }
+}
+
+/** 100 is reserved for an explicitly complete page, including empty pages. */
+internal fun translationProgressPercent(completedBlocks: Int, totalBlocks: Int, complete: Boolean): Int =
+    if (complete) 100
+    else (100L * completedBlocks.coerceAtLeast(0) / totalBlocks.coerceAtLeast(1)).coerceIn(1L, 99L).toInt()
 
 internal class TranslationPages(document: ReadingDocument, physicalPages: Map<Int, Int>? = null,
     physicalWords: Map<Int, WordSelection>? = null) {

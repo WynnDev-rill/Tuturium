@@ -465,8 +465,10 @@ class ReadingService : Service() {
         settings: ReadingSettings, options: ListeningOptions, offline: OfflineVoice?) {
         val book = translationBook ?: return
         val index = current.index
+        val sourceWord = WordSelection(index, speechOffset)
+        val retry = current.error != null
         current = current.copy(playing = false, loading = true, range = null, translationRange = null,
-            translationStatus = "Menyiapkan halaman terjemahan…", error = null)
+            translationStatus = "Menyiapkan bagian terjemahan…", error = null)
         publish()
         translationJob = scope.launch {
             try {
@@ -478,9 +480,8 @@ class ReadingService : Service() {
                 publish()
                 val query = TranslationRequest(book.id, translationStamp, page, translation, options.translationFilters(),
                     PdfMarginStore.read(this@ReadingService, book.id).hashCode())
-                val result = translator.page(query, document, pages, forAudio = true)
-                val block = result.blocks.firstOrNull { index in it.passes } ?: error("Halaman tidak ditemukan.")
-                val cursor = TranslationCursor(query, result, block)
+                val cursor = translator.audioBlock(query, document, pages, sourceWord, retry)
+                val block = cursor.block
                 translated = cursor
                 val offset = maxOf(translationOffset, translator.resume(cursor, index)).coerceAtMost(block.text.length)
                 translationOffset = offset
@@ -655,9 +656,10 @@ class ReadingService : Service() {
         val pages = translationPaging ?: return
         val next = pages.next(cursor.request.page) ?: return
         val profile = googlePaceProfile ?: return
+        val prepared = translator.latestPage(cursor.request) ?: cursor.page
+        if (!prepared.complete) return // Finish the current page before speculative work.
         val words = countDocumentWords(cursor.block.text.drop(translationOffset)) +
-            cursor.page.blocks.asSequence().filter { it.passes.first > cursor.block.passes.last }
-                .sumOf { countDocumentWords(it.text) }
+            prepared.readyAfter(cursor.block).sumOf { countDocumentWords(it.text) }
         val elapsed = (SystemClock.elapsedRealtime() - translationRangeAt).coerceAtLeast(0L)
         val remaining = words * ReadingPace.millisPerWord(this, profile) /
             current.effectiveSpeed.coerceAtLeast(.5f) - elapsed
@@ -678,10 +680,9 @@ class ReadingService : Service() {
     }
 
     private fun advanceTranslation(cursor: TranslationCursor, speed: Float, utteranceId: String? = null) {
-        val next = if (cursor.block === cursor.page.blocks.last())
-            translationPaging?.let { pages -> pages.next(cursor.request.page)?.let(pages::firstWord) }
-                ?: WordSelection(cursor.block.passes.last + 1, 0)
-            else WordSelection(cursor.block.passes.last + 1, 0)
+        val next = cursor.page.nextAfter(cursor.block)
+            ?: translationPaging?.let { pages -> pages.next(cursor.request.page)?.let(pages::firstWord) }
+            ?: WordSelection(cursor.block.passes.last + 1, 0)
         val finished = current.index
         translationOffset = cursor.block.text.length
         translator.checkpoint(cursor, finished, translationOffset)
@@ -771,8 +772,8 @@ class ReadingService : Service() {
                     }
                 }
             } else {
-                for (block in cursor.page.blocks) {
-                    if (block.passes.first <= cursor.block.passes.last || block.text.isBlank()) continue
+                for (block in cursor.page.readyAfter(cursor.block)) {
+                    if (block.text.isBlank()) continue
                     val pause = document.pauseAfter(block.passes.last, options)
                     val speech = PreparedSpeech(block.text, IntArray(block.text.length) { it })
                     yield(OfflinePass(block.passes.first, speech, pause.totalMs, pause.extraMs))
@@ -842,9 +843,7 @@ class ReadingService : Service() {
                 offlineSession = null
                 val activeTranslation = translated
                 if (activeTranslation == null) completeBook()
-                else advanceTranslation(activeTranslation.copy(
-                    block = activeTranslation.page.blocks.last()
-                ).also { translated = it }, current.effectiveSpeed)
+                else advanceTranslation(activeTranslation, current.effectiveSpeed)
             },
             onError = { fail("Suara Supertonic gagal: " + it.message.orEmpty()) }
         )
