@@ -257,6 +257,20 @@ class LibraryV2FlowTest {
         compose.onNodeWithText("Statistik").assertIsDisplayed()
     }
 
+    @Test fun onlineCatalogIsRemovedButLocalLibraryAndImportRemain() {
+        compose.onNodeWithText("Beranda").assertIsDisplayed()
+        compose.onNodeWithText("Buku").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Tambahkan bacaan").assertIsDisplayed()
+        compose.onNodeWithText("Perpustakaan").performClick()
+        compose.onNodeWithTag("library-document-list").assertIsDisplayed()
+        compose.onNodeWithText("Beranda").performClick()
+        compose.onNodeWithContentDescription("Buka profil").performClick()
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Penyimpanan & Data"))
+        compose.onNodeWithText("Pustaka Suara").assertIsDisplayed()
+        compose.onNodeWithText("Penyimpanan & Data").assertIsDisplayed()
+        compose.onNodeWithText("Sumber buku").assertDoesNotExist()
+    }
+
     @Test fun storageDashboardExplainsLocalStorage() {
         compose.onNodeWithContentDescription("Buka profil").performClick()
         compose.onNodeWithText("Penyimpanan & Data").performClick()

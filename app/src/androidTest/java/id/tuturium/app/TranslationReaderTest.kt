@@ -60,11 +60,11 @@ class TranslationReaderTest {
             waitForText(book.title)
             compose.onNodeWithText(book.title).performClick()
             compose.onNodeWithContentDescription("Aktifkan terjemahan").performClick()
-            compose.onNodeWithText("Bahasa sumber", exact = true).assertIsDisplayed()
+            compose.onNodeWithText("Bahasa sumber").assertIsDisplayed()
             assertTrue(compose.onAllNodesWithText("Deteksi otomatis").fetchSemanticsNodes().isEmpty())
             compose.runOnIdle { assertTrue(!translator.read(book.id).enabled) }
             val firstSource = translator.languages.keys.sortedBy(translator::name).first()
-            compose.onNodeWithText(translator.name(firstSource), exact = true).performClick()
+            compose.onNodeWithText(translator.name(firstSource)).performClick()
             compose.runOnIdle { assertEquals(firstSource, translator.read(book.id).sourceOverride) }
             compose.runOnIdle { assertTrue(translator.read(book.id).enabled) }
             compose.onNodeWithContentDescription("Nonaktifkan terjemahan").performClick()
