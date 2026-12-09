@@ -5,8 +5,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
@@ -36,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
-import kotlin.math.roundToInt
 
 @Composable
 internal fun ReaderTranslationSheet(translator: Translation, settings: TranslationSettings,
@@ -160,30 +157,56 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
 }
 
 @Composable
-internal fun TranslationProgressBadge(percent: Int, modifier: Modifier = Modifier) {
-    val progress = remember { Animatable(1f) }
-    var shown by remember { mutableStateOf(false) }
-    LaunchedEffect(percent) {
-        if (percent < 100) shown = true
-        if (shown) {
-            progress.animateTo(percent.toFloat(), tween(durationMillis = 180))
-            if (percent == 100) {
-                delay(450)
-                shown = false
+internal fun TranslationProgressBadge(percent: Int?, modifier: Modifier = Modifier,
+    running: Boolean = false, problem: Boolean = false, tokenCount: () -> Int? = { null },
+    onClick: () -> Unit = {}) {
+    var tokens by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(running) {
+        if (running) {
+            while (true) {
+                tokens = tokenCount()?.takeIf { it > 0 }
+                delay(200)
             }
+        } else tokens = null
+    }
+    var completedRecently by remember { mutableStateOf(false) }
+    var observedWork by remember { mutableStateOf(false) }
+    LaunchedEffect(running, percent) {
+        if (running) {
+            observedWork = true
+            completedRecently = false
+        }
+        if (percent == 100 && observedWork) {
+            completedRecently = true
+            delay(450)
+            completedRecently = false
+            observedWork = false
         }
     }
-    if (shown) {
+    if (running || completedRecently || problem) {
+        val semantics = if (running && percent == null) Modifier.progressSemantics()
+            else if (percent != null) Modifier.progressSemantics(percent.toFloat(), 0f..100f)
+            else Modifier
         Surface(
-            modifier.testTag("reader-translation-progress")
-                .progressSemantics(percent.toFloat(), 0f..100f),
+            onClick = onClick,
+            modifier = modifier.testTag("reader-translation-progress").then(semantics),
             shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = .95f),
             contentColor = MaterialTheme.colorScheme.onSurface,
             shadowElevation = 1.dp
         ) {
-            Text("${progress.value.roundToInt()}%", Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                style = MaterialTheme.typography.labelSmall)
+            Row(Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (running && percent != 100) CircularProgressIndicator(
+                    Modifier.size(14.dp), strokeWidth = 2.dp)
+                Text(if (problem) "Terjemahan gagal" else percent?.let { "$it%" } ?: "Menyiapkan…",
+                    style = MaterialTheme.typography.labelSmall)
+                if (running && !problem && percent != 100) tokens?.let {
+                    Text("· $it token", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
     }
 }

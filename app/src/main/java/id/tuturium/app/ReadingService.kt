@@ -654,16 +654,16 @@ class ReadingService : Service() {
     private fun prefetchTranslation() {
         val cursor = translated ?: return
         val pages = translationPaging ?: return
-        val next = pages.next(cursor.request.page) ?: return
         val profile = googlePaceProfile ?: return
         val prepared = translator.latestPage(cursor.request) ?: cursor.page
         if (!prepared.complete) return // Finish the current page before speculative work.
         val words = countDocumentWords(cursor.block.text.drop(translationOffset)) +
             prepared.readyAfter(cursor.block).sumOf { countDocumentWords(it.text) }
         val elapsed = (SystemClock.elapsedRealtime() - translationRangeAt).coerceAtLeast(0L)
-        val remaining = words * ReadingPace.millisPerWord(this, profile) /
-            current.effectiveSpeed.coerceAtLeast(.5f) - elapsed
-        document?.let { translator.prefetch(cursor.request.copy(page = next), it, pages, remaining) }
+        val speed = current.effectiveSpeed.coerceAtLeast(.5f)
+        val wordMs = ReadingPace.millisPerWord(this, profile) / speed
+        val remaining = (words * wordMs - elapsed).coerceAtLeast(0.0)
+        document?.let { translator.prefetchForAudio(cursor, it, pages, remaining, wordMs, speed) }
     }
 
     private fun monitorTranslationRunway() {
@@ -760,9 +760,10 @@ class ReadingService : Service() {
         val first = initial.from(offset)
         val passagesPipeline = NarrationPipeline(document, options)
         val cursor = translated
+        val firstSourceOffset = speechOffset
         val passages = sequence {
             val initialPause = document.pauseAfter(cursor?.block?.passes?.last ?: startIndex, options)
-            yield(OfflinePass(startIndex, first, initialPause.totalMs, initialPause.extraMs))
+            yield(OfflinePass(startIndex, first, initialPause.totalMs, initialPause.extraMs, cursor, firstSourceOffset))
             if (cursor == null) {
                 for (index in startIndex + 1 until document.passes.size) {
                     val speech = passagesPipeline.prepare(index)
@@ -771,15 +772,28 @@ class ReadingService : Service() {
                         yield(OfflinePass(index, speech, pause.totalMs, pause.extraMs))
                     }
                 }
-            } else {
-                for (block in cursor.page.readyAfter(cursor.block)) {
-                    if (block.text.isBlank()) continue
-                    val pause = document.pauseAfter(block.passes.last, options)
-                    val speech = PreparedSpeech(block.text, IntArray(block.text.length) { it })
-                    yield(OfflinePass(block.passes.first, speech, pause.totalMs, pause.extraMs))
-                }
             }
         }
+        var produced = cursor
+        suspend fun supplyTranslation(): OfflinePass? {
+            val paging = checkNotNull(translationPaging)
+            while (true) {
+                val previous = checkNotNull(produced)
+                val followingPage = paging.next(previous.request.page)
+                val next = previous.page.nextAfter(previous.block)
+                    ?: followingPage?.let(paging::firstWord)
+                    ?: return null
+                val request = previous.request.copy(page = paging.page(next.passIndex, next.offset))
+                val upcoming = translator.audioBlock(request, document, paging, next, queued = true)
+                produced = upcoming
+                if (upcoming.block.text.isBlank()) continue
+                val text = upcoming.block.text
+                val speech = PreparedSpeech(text, IntArray(text.length) { it })
+                val pause = document.pauseAfter(upcoming.block.passes.last, options)
+                return OfflinePass(next.passIndex, speech, pause.totalMs, pause.extraMs, upcoming, next.offset)
+            }
+        }
+        val nextTranslatedPass = if (cursor == null) null else ::supplyTranslation
         if (cursor != null) googlePaceProfile = paceProfile
         val speed = automaticSpeed.rate
         current = current.copy(playing = false, loading = true, completed = false,
@@ -792,14 +806,15 @@ class ReadingService : Service() {
                     speechOffset = pass.speech.offsets.first()
                     current = current.copy(index = pass.index, offset = speechOffset, range = null)
                 } else {
-                    val block = cursor.page.blocks.first { pass.index in it.passes }
-                    translated = cursor.copy(block = block)
+                    val audible = checkNotNull(pass.translation)
+                    translated = audible
+                    translator.markAudible(audible.request)
                     translationOffset = pass.speech.offsets.first()
                     translationRangeAt = SystemClock.elapsedRealtime()
-                    if (pass.index != current.index) speechOffset = 0
+                    speechOffset = pass.sourceOffset
                     current = current.copy(index = pass.index, offset = speechOffset, range = null,
-                        translationBlock = block.passes.first, translationRange = null)
-                    translated?.let { translator.checkpoint(it, current.index, translationOffset) }
+                        translationBlock = audible.block.passes.first, translationRange = null)
+                    translator.checkpoint(audible, current.index, translationOffset)
                 }
                 setCaptionSpeech(pass.index, pass.speech)
                 refreshMediaCaption()
@@ -841,11 +856,13 @@ class ReadingService : Service() {
             },
             onDone = {
                 offlineSession = null
-                val activeTranslation = translated
-                if (activeTranslation == null) completeBook()
-                else advanceTranslation(activeTranslation, current.effectiveSpeed)
+                completeBook()
             },
-            onError = { fail("Suara Supertonic gagal: " + it.message.orEmpty()) }
+            onError = { error ->
+                fail(if (error is TranslationUnavailable) error.message.orEmpty()
+                    else "Suara Supertonic gagal: " + error.message.orEmpty())
+            },
+            nextTranslatedPass = nextTranslatedPass
         )
     }
 

@@ -20,7 +20,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class OfflinePass(
-    val index: Int, val speech: PreparedSpeech, val pauseAfterMs: Int = 0, val extraPauseMs: Int = 0
+    val index: Int, val speech: PreparedSpeech, val pauseAfterMs: Int = 0, val extraPauseMs: Int = 0,
+    val translation: TranslationCursor? = null, val sourceOffset: Int = 0
 )
 
 internal class SupertonicBuffer(private val accelerated: Boolean = false) {
@@ -180,7 +181,8 @@ internal class OfflineAudio(
         scope: CoroutineScope, voice: OfflineVoice, passages: Sequence<OfflinePass>, speed: Float, pitch: Float,
         volume: Float = 1f, onPass: (OfflinePass) -> Unit, onSpoken: (OfflinePass, Long) -> Unit,
         onRange: (IntRange) -> Unit, onRendering: (Boolean) -> Unit,
-        onDone: () -> Unit, onError: (Throwable) -> Unit
+        onDone: () -> Unit, onError: (Throwable) -> Unit,
+        nextTranslatedPass: (suspend () -> OfflinePass?)? = null
     ) {
         stop()
         val engine = ExoPlayer.Builder(context).build()
@@ -191,6 +193,8 @@ internal class OfflineAudio(
         var buffer = SupertonicBuffer()
         bufferChanged = { room.trySend(Unit) }
         var sourceDone = false
+        var waitingForTranslation = false
+        var sourceError: Exception? = null
         var started = false
         var queuedMs = 0L
         var recoveryStart: String? = null
@@ -222,7 +226,7 @@ internal class OfflineAudio(
         fun done() {
             if (player !== engine) return
             stop()
-            onDone()
+            sourceError?.let(onError) ?: onDone()
         }
 
         fun startPass(id: String?) {
@@ -309,7 +313,7 @@ internal class OfflineAudio(
                 return
             }
             if (!started && buffer.ready(engine.playbackParameters.speed,
-                    queuedMs, clips.size, sourceDone,
+                    queuedMs, clips.size, sourceDone || waitingForTranslation,
                     SystemClock.elapsedRealtime())
             ) {
                 started = true
@@ -362,11 +366,32 @@ internal class OfflineAudio(
                 OfflineSynth.withWarmModel(context) { accelerated ->
                     buffer = SupertonicBuffer(accelerated)
                     metrics.accelerated = accelerated
-                    for (pass in passages) {
+                    val initial = passages.iterator()
+                    var clipNumber = 0L
+                    while (true) {
                         while (bufferAtCapacity()) {
                             withTimeoutOrNull(2_000L) { room.receive() }
                         }
-                        val id = pass.index.toString()
+                        val pass = if (initial.hasNext()) initial.next() else {
+                            if (nextTranslatedPass == null) break
+                            waitingForTranslation = true
+                            prepareWhenBuffered()
+                            val waitingSince = SystemClock.elapsedRealtime()
+                            try {
+                                nextTranslatedPass() ?: break
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                sourceError = error
+                                break
+                            } finally {
+                                val waited = SystemClock.elapsedRealtime() - waitingSince
+                                if (waited >= 200) android.util.Log.d("TuturiumTranslate",
+                                    "audioQueueWaitMs=$waited")
+                                waitingForTranslation = false
+                            }
+                        }
+                        val id = (clipNumber++).toString()
                         val file = File.createTempFile("offline-voice-", ".wav", context.cacheDir)
                         try {
                             val startMs = SystemClock.elapsedRealtime()

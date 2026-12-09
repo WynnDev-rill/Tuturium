@@ -102,11 +102,29 @@ internal class BookSources(private val context: Context) {
     private val prefs = context.getSharedPreferences("book_sources", Context.MODE_PRIVATE)
 
     fun all(): List<BookSource> = builtInBookSources + custom()
-    fun active(): BookSource? = all().firstOrNull { it.id == prefs.getString("active", null) }
+    // Migrate the previous single-source preference without losing existing selections.
+    private fun activeIds(): Set<String> =
+        if (prefs.contains("active_catalogs")) prefs.getStringSet("active_catalogs", emptySet()).orEmpty().toSet()
+        else setOfNotNull(prefs.getString("active", null))
+
+    fun activeSources(): List<BookSource> = all().filter { it.id in activeIds() }
+    fun active(): BookSource? = activeSources().firstOrNull()
+
+    fun setActiveSources(sources: Collection<BookSource>) {
+        val ids = sources.map { it.id }.toSet()
+        val managedIds = prefs.getStringSet("managed_catalogs", emptySet()).orEmpty() + activeIds() + ids
+        prefs.edit().putStringSet("active_catalogs", ids)
+            .putStringSet("managed_catalogs", managedIds).remove("active").apply()
+    }
+
+    fun toggle(source: BookSource) {
+        val current = activeSources()
+        setActiveSources(if (current.any { it.id == source.id }) current.filterNot { it.id == source.id }
+            else current + source)
+    }
     fun managed(): List<BookSource> {
         val ids = prefs.getStringSet("managed_catalogs", emptySet()).orEmpty()
-        val activeId = prefs.getString("active", null)
-        return all().filter { it.id in ids || it.id == activeId || it.provider == null }
+        return all().filter { it.id in ids || it.id in activeIds() || it.provider == null }
     }
 
     fun install(source: BookSource) {
@@ -114,15 +132,7 @@ internal class BookSources(private val context: Context) {
         prefs.edit().putStringSet("managed_catalogs", ids).apply()
     }
 
-    fun select(source: BookSource?) {
-        val editor = prefs.edit()
-        if (source == null) editor.remove("active")
-        else editor.putString("active", source.id)
-        // Preserve the active source from versions that predate the managed list.
-        val ids = prefs.getStringSet("managed_catalogs", emptySet()).orEmpty() +
-            listOfNotNull(prefs.getString("active", null), source?.id)
-        editor.putStringSet("managed_catalogs", ids).apply()
-    }
+    fun select(source: BookSource?) = setActiveSources(listOfNotNull(source))
 
     fun add(source: BookSource): BookSource {
         val items = custom()
@@ -134,8 +144,7 @@ internal class BookSources(private val context: Context) {
     fun remove(source: BookSource) {
         val editor = prefs.edit().putStringSet("managed_catalogs",
             prefs.getStringSet("managed_catalogs", emptySet()).orEmpty() - source.id)
-        if (active()?.id == source.id) editor.remove("active")
-        editor.apply()
+        editor.putStringSet("active_catalogs", activeIds() - source.id).remove("active").apply()
         if (source.provider == null) save(custom().filterNot { it.id == source.id })
     }
 

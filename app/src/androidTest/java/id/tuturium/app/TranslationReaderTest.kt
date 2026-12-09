@@ -59,6 +59,10 @@ class TranslationReaderTest {
             compose.onNodeWithText("Perpustakaan").performClick()
             waitForText(book.title)
             compose.onNodeWithText(book.title).performClick()
+            compose.onNodeWithContentDescription("Aktifkan terjemahan").performClick()
+            compose.runOnIdle { assertTrue(translator.read(book.id).enabled) }
+            compose.onNodeWithContentDescription("Nonaktifkan terjemahan").performClick()
+            compose.runOnIdle { assertTrue(!translator.read(book.id).enabled) }
             compose.onNodeWithContentDescription("Opsi pembaca").performClick()
             val translation = compose.onNodeWithText("Terjemahan")
             val bookmark = compose.onNodeWithText("Buat bookmark")
@@ -69,6 +73,7 @@ class TranslationReaderTest {
             compose.onNodeWithText("Unduh model").assertIsDisplayed()
             compose.onNodeWithContentDescription("Aktifkan terjemahan dokumen").performClick()
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            compose.onNodeWithContentDescription("Nonaktifkan terjemahan").assertIsDisplayed()
             compose.waitUntil(30_000) {
                 compose.onAllNodesWithText(second).fetchSemanticsNodes().isNotEmpty()
             }

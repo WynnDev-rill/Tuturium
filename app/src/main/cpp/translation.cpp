@@ -10,12 +10,14 @@
 
 namespace {
 std::atomic<int64_t> epoch{0};
+std::atomic<int> generated_tokens{0};
 constexpr int context_length = 4096;
 constexpr int batch_size = 192;
 
 struct Session {
     std::unique_ptr<llama_model, decltype(&llama_model_free)> model{nullptr, llama_model_free};
     std::unique_ptr<llama_context, decltype(&llama_free)> context{nullptr, llama_free};
+    std::vector<llama_token> cached_prefix;
     int64_t ticket = 0;
 };
 
@@ -59,9 +61,15 @@ Java_id_tuturium_app_NativeTranslation_epoch(JNIEnv *, jobject) { return epoch.l
 extern "C" JNIEXPORT void JNICALL
 Java_id_tuturium_app_NativeTranslation_cancel(JNIEnv *, jobject) { ++epoch; }
 
+extern "C" JNIEXPORT jint JNICALL
+Java_id_tuturium_app_NativeTranslation_generatedTokens(JNIEnv *, jobject) {
+    return generated_tokens.load(std::memory_order_relaxed);
+}
+
 extern "C" JNIEXPORT jlong JNICALL
 Java_id_tuturium_app_NativeTranslation_open(JNIEnv *env, jobject, jstring path, jint threads,
                                            jlong ticket) {
+    generated_tokens.store(0, std::memory_order_relaxed);
     static const bool initialized = [] { llama_backend_init(); return true; }();
     (void) initialized;
     const char *name = env->GetStringUTFChars(path, nullptr);
@@ -104,22 +112,35 @@ extern "C" JNIEXPORT jbyteArray JNICALL
 Java_id_tuturium_app_NativeTranslation_translate(JNIEnv *env, jobject, jlong handle,
                                                 jbyteArray prefix, jbyteArray input,
                                                 jbyteArray suffix, jint threads, jlong ticket) {
+    generated_tokens.store(0, std::memory_order_relaxed);
     auto &session = *reinterpret_cast<Session *>(handle);
     session.ticket = ticket;
     try {
         auto *context = session.context.get();
         const auto *vocab = llama_model_get_vocab(session.model.get());
-        std::vector<llama_token> tokens;
-        append_tokens(tokens, vocab, bytes(env, prefix), true);
+        std::vector<llama_token> prompt_prefix;
+        append_tokens(prompt_prefix, vocab, bytes(env, prefix), true);
+        auto tokens = prompt_prefix;
         append_tokens(tokens, vocab, bytes(env, input), false);
         append_tokens(tokens, vocab, bytes(env, suffix), true);
         const int budget = static_cast<int>(llama_n_ctx(context)) - static_cast<int>(tokens.size());
         if (budget < 1600) return nullptr;
-        llama_set_n_threads(context, threads, threads);
-        llama_memory_clear(llama_get_memory(context), true);
-        for (size_t i = 0; i < tokens.size(); i += batch_size) {
+        // Parallelize the linear prefill, while keeping decode's worker count bounded.
+        const int prefill_threads = threads == 1 ? 1 : std::min(threads + 1, 4);
+        llama_set_n_threads(context, threads, prefill_threads);
+        auto memory = llama_get_memory(context);
+        const auto prefix_end = static_cast<llama_pos>(prompt_prefix.size());
+        const bool reuse_prefix = prefix_end > 0 && session.cached_prefix == prompt_prefix &&
+            llama_memory_seq_pos_min(memory, 0) == 0 &&
+            llama_memory_seq_pos_max(memory, 0) >= prefix_end - 1 &&
+            llama_memory_seq_rm(memory, 0, prefix_end, -1);
+        // Gemma's sliding window can evict the prefix. Metadata-only clear is
+        // sufficient for a fresh sequence if the exact prefix is no longer live.
+        if (!reuse_prefix) llama_memory_clear(memory, false);
+        for (size_t i = reuse_prefix ? prompt_prefix.size() : 0; i < tokens.size(); i += batch_size) {
             decode(session, tokens.data() + i, std::min<size_t>(batch_size, tokens.size() - i));
         }
+        session.cached_prefix = std::move(prompt_prefix);
 
         std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler(
             llama_sampler_init_greedy(), llama_sampler_free);
@@ -138,10 +159,12 @@ Java_id_tuturium_app_NativeTranslation_translate(JNIEnv *env, jobject, jlong han
             if (size < 0) throw std::runtime_error("Keluaran token tidak valid.");
             result.append(piece, size);
             decode(session, &token, 1);
+            generated_tokens.fetch_add(1, std::memory_order_relaxed);
         }
         // Never accept partial generations. Let the client split and retry.
         return nullptr;
     } catch (const std::exception &error) {
+        session.cached_prefix.clear();
         fail(env, "java/lang/IllegalStateException", error.what());
         return nullptr;
     }

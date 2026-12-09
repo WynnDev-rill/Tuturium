@@ -47,6 +47,11 @@ internal class Translation private constructor(private val context: Context) {
     private val prefs = context.getSharedPreferences("translation", Context.MODE_PRIVATE)
     private val changesMutable = MutableStateFlow(0)
     val changes = changesMutable.asStateFlow()
+    // Publish only real worker activity, not merely an incomplete viewport.
+    private val workingMutable = MutableStateFlow<TranslationRequest?>(null)
+    val working = workingMutable.asStateFlow()
+
+    fun generatedTokens(): Int? = if (nativeActive) runCatching { NativeTranslation.generatedTokens() }.getOrNull() else null
 
     val languages: Map<String, String> by lazy {
         context.assets.open("translation/languages.tsv").bufferedReader().useLines { lines ->
@@ -57,9 +62,9 @@ internal class Translation private constructor(private val context: Context) {
     private val detection = Mutex()
     private val detected = linkedMapOf<Pair<String, Long>, String?>()
     private val cacheDir = File(context.noBackupFilesDir, "translation-cache")
-    private val pages = object : LinkedHashMap<TranslationRequest, TranslatedPage>(4, .75f, true) {
+    private val pages = object : LinkedHashMap<TranslationRequest, TranslatedPage>(9, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TranslationRequest, TranslatedPage>?): Boolean =
-            size > 3
+            size > 8
     }
     private var loading: Work? = null
     private var idle: Job? = null
@@ -67,7 +72,6 @@ internal class Translation private constructor(private val context: Context) {
     @Volatile private var nativeActive = false
     @Volatile private var inferenceMsPerChar: Double? = null
     private var audioRequest: TranslationRequest? = null
-    @Volatile private var threads = 2
     private val power = context.getSystemService(PowerManager::class.java)
     val model = TranslationModel(context, ::unload)
 
@@ -173,9 +177,9 @@ internal class Translation private constructor(private val context: Context) {
     }
 
     suspend fun audioBlock(request: TranslationRequest, document: ReadingDocument, paging: TranslationPages,
-        word: WordSelection, retry: Boolean = false): TranslationCursor {
+        word: WordSelection, retry: Boolean = false, queued: Boolean = false): TranslationCursor {
         val flow = withContext(Dispatchers.Main.immediate) {
-            audioRequest = request
+            if (!queued || audioRequest == null) audioRequest = request
             val previous = loading?.takeIf { it.request == request && !it.progress.value.cancelled }
             val ready = pages[request]
             if (ready?.blocks?.any { it.contains(word) } == true) return@withContext MutableStateFlow(Progress(ready))
@@ -198,17 +202,35 @@ internal class Translation private constructor(private val context: Context) {
 
     fun latestPage(request: TranslationRequest): TranslatedPage? = pages[request]
 
-    fun prefetch(request: TranslationRequest, document: ReadingDocument, paging: TranslationPages,
-        remainingAudioMs: Double) {
+    fun markAudible(request: TranslationRequest) { audioRequest = request }
+
+    fun prefetchForAudio(cursor: TranslationCursor, document: ReadingDocument, paging: TranslationPages,
+        remainingAudioMs: Double, millisPerWord: Double, speed: Float) {
+        if (hot() || loading?.job?.isActive == true) return
+        val page = latestPage(cursor.request) ?: cursor.page
+        if (!page.complete) return
+        var runwayMs = remainingAudioMs
+        var candidate = paging.next(cursor.request.page)
+        for (ahead in 1..translationLookaheadPages(speed)) {
+            val number = candidate ?: return
+            val request = cursor.request.copy(page = number)
+            val ready = pages[request]
+            if (ready?.complete != true) {
+                val range = paging.ranges[number] ?: return
+                val sourceLength = range.sumOf { document.passes[it].text.length }
+                if (shouldPrefetchTranslation(runwayMs, inferenceMsPerChar, sourceLength, ahead))
+                    prefetch(request, document, paging)
+                return
+            }
+            runwayMs += ready.blocks.sumOf { countDocumentWords(it.text) } * millisPerWord
+            candidate = paging.next(number)
+        }
+    }
+
+    fun prefetch(request: TranslationRequest, document: ReadingDocument, paging: TranslationPages) {
         if (hot() || loading?.job?.isActive == true || pages[request]?.complete == true ||
             loading?.takeIf { it.request == request }?.progress?.value?.error != null) return
-        val estimate = inferenceMsPerChar ?: return
-        val range = paging.ranges[request.page] ?: return
-        val length = range.sumOf { document.passes[it].text.length }
-        if (remainingAudioMs <= estimate * length * 1.25 || remainingAudioMs <= 4_000) {
-            if (remainingAudioMs < estimate * length && threads < 4) threads++
-            submit(request, document, paging, true)
-        }
+        submit(request, document, paging, true)
     }
 
     private fun submit(request: TranslationRequest, document: ReadingDocument,
@@ -225,13 +247,18 @@ internal class Translation private constructor(private val context: Context) {
         val job = app.launch(start = CoroutineStart.LAZY) {
             try {
                 worker.withLock {
-                    withContext(Dispatchers.IO) {
-                        calculate(request, document, paging, priority) { page ->
-                            withContext(Dispatchers.Main.immediate) {
-                                pages[request] = page
-                                progress.value = Progress(page)
+                    workingMutable.value = request
+                    try {
+                        withContext(Dispatchers.IO) {
+                            calculate(request, document, paging, priority) { page ->
+                                withContext(Dispatchers.Main.immediate) {
+                                    pages[request] = page
+                                    progress.value = Progress(page)
+                                }
                             }
                         }
+                    } finally {
+                        workingMutable.value = null
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -266,6 +293,7 @@ internal class Translation private constructor(private val context: Context) {
             if (nativeActive) NativeTranslation.cancel()
         }
         loading = null
+        workingMutable.value = null
     }
 
     fun releaseViewport(bookId: String) {
@@ -358,7 +386,8 @@ internal class Translation private constructor(private val context: Context) {
         }
         android.util.Log.d("TuturiumTranslate",
             "page=${request.page} prepareMs=${SystemClock.elapsedRealtime() - prepareStart}")
-        if (outputs.any { it != null }) snapshot()
+        // Publish the actual page denominator before the first block finishes.
+        snapshot()
         val job = kotlin.coroutines.coroutineContext
         val prefixes = mutableMapOf<String, ByteArray>()
         try {
@@ -385,8 +414,7 @@ internal class Translation private constructor(private val context: Context) {
                     }
                     nativeActive = true
                     job.ensureActive()
-                    val workers = if (hot()) 1 else threads.coerceIn(2, 4)
-                        .coerceAtMost(Runtime.getRuntime().availableProcessors())
+                    val workers = if (hot()) 1 else minOf(3, Runtime.getRuntime().availableProcessors())
                     if (handle == 0L) {
                         val loadStart = SystemClock.elapsedRealtime()
                         try {
@@ -423,8 +451,8 @@ internal class Translation private constructor(private val context: Context) {
                 }
                 job.ensureActive()
                 outputs[index] = output
-                writeCache(cache, outputs)
                 snapshot()
+                writeCache(cache, outputs, prune = !cache.baseFile.exists() || outputs.none { it == null })
             }
         } finally {
             nativeActive = false
@@ -460,7 +488,7 @@ internal class Translation private constructor(private val context: Context) {
             }
         }.getOrNull()
 
-    private fun writeCache(file: AtomicFile, outputs: List<String?>) {
+    private fun writeCache(file: AtomicFile, outputs: List<String?>, prune: Boolean) {
         runCatching {
             check(cacheDir.isDirectory || cacheDir.mkdirs())
             val stream = file.startWrite()
@@ -471,6 +499,7 @@ internal class Translation private constructor(private val context: Context) {
                 file.failWrite(stream)
                 throw error
             }
+            if (!prune) return@runCatching
             var total = 0L
             for ((index, entry) in cacheDir.listFiles().orEmpty().sortedByDescending(File::lastModified).withIndex()) {
                 total += entry.length()
