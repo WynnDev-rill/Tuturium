@@ -182,4 +182,37 @@ class BookCatalogTest {
         assertEquals(219, book.pages)
         assertNull(book.file)
     }
+
+    @Test fun wolneNovelsAcceptsVerifiedLegacyHostAndExcludesPeriodicals() {
+        val base = builtInBookSources.first { it.id == "wolne" }.url
+        val page = parseBookCatalog(
+            """<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/" xml:lang="pl">
+                <entry><title>Małe kobietki</title><link rel="http://opds-spec.org/acquisition"
+                    type="application/epub+zip" href="http://wolnelektury.pl/media/book/epub/alcott-male-kobietki.epub"/></entry>
+                <entry><title>Journal: fake</title><dc:type>Journal</dc:type>
+                    <link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="/bad.epub"/></entry>
+            </feed>""", base, BookProvider.WOLNE_NOVELS)
+        assertEquals("https://wolnelektury.pl/media/book/epub/alcott-male-kobietki.epub", page.books.single().file)
+        assertEquals("pl", page.books.single().language)
+    }
+
+    @Test fun asisCatalogKeepsBookCardsAndSendsUsersToProvider() {
+        val source = builtInBookSources.first { it.id == "asis" }
+        val page = parseBookCatalog(
+            """<div class="pk-catalog-results">
+                <a class="pk-book" href="/buku/budi/cerita"><h3>Cerita Nusantara</h3>
+                    <div class="pk-badges"><span>PDF</span></div></a>
+                <a class="pk-book" href="/buku/budi/cerita--video"><h3>Video</h3>
+                    <div class="pk-badges"><span>Video</span></div></a>
+                <a class="pk-book" href="/konten/report"><h3>Laporan bulanan</h3>
+                    <div class="pk-badges"><span>Buku</span></div></a></div>
+                <div class="pk-pagination"><a rel="next" href="?collection=buku&amp;page=2">Berikutnya</a></div>""",
+            source.url, source.provider)
+        val book = page.books.single()
+        assertEquals("Cerita Nusantara", book.title)
+        assertEquals("https://pustaka.asis.id/buku/budi/cerita", book.site)
+        assertNull(book.file)
+        assertEquals("https://pustaka.asis.id/katalog?collection=buku&page=2", page.next)
+        assertEquals("https://pustaka.asis.id/katalog?collection=buku&q=Cerita+Rakyat", source.onlineSearch("Cerita Rakyat"))
+    }
 }
