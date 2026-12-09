@@ -158,7 +158,17 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
 
 @Composable
 internal fun TranslationProgressBadge(percent: Int?, modifier: Modifier = Modifier,
-    running: Boolean = false, problem: Boolean = false, onClick: () -> Unit = {}) {
+    running: Boolean = false, problem: Boolean = false, tokenCount: () -> Int? = { null },
+    onClick: () -> Unit = {}) {
+    var tokens by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(running) {
+        if (running) {
+            while (true) {
+                tokens = tokenCount()?.takeIf { it > 0 }
+                delay(200)
+            }
+        } else tokens = null
+    }
     var completedRecently by remember { mutableStateOf(false) }
     var observedWork by remember { mutableStateOf(false) }
     LaunchedEffect(running, percent) {
@@ -192,6 +202,10 @@ internal fun TranslationProgressBadge(percent: Int?, modifier: Modifier = Modifi
                     Modifier.size(14.dp), strokeWidth = 2.dp)
                 Text(if (problem) "Terjemahan gagal" else percent?.let { "$it%" } ?: "Menyiapkan…",
                     style = MaterialTheme.typography.labelSmall)
+                if (running && !problem && percent != 100) tokens?.let {
+                    Text("· $it token", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }
