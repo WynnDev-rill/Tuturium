@@ -50,6 +50,17 @@ internal class Translation private constructor(private val context: Context) {
     // Publish only real worker activity, not merely an incomplete viewport.
     private val workingMutable = MutableStateFlow<TranslationRequest?>(null)
     val working = workingMutable.asStateFlow()
+    private val engineMutable = MutableStateFlow(
+        TranslationEngine.entries.firstOrNull { it.name == prefs.getString("engine", null) } ?: TranslationEngine.CPU
+    )
+    val engine = engineMutable.asStateFlow()
+    private val engineStatusMutable = MutableStateFlow<TranslationEngineStatus?>(null)
+    val engineStatus = engineStatusMutable.asStateFlow()
+
+    fun selectEngine(value: TranslationEngine) {
+        prefs.edit().putString("engine", value.name).apply()
+        engineMutable.value = value
+    }
 
     fun generatedTokens(): Int? = if (nativeActive) runCatching { NativeTranslation.generatedTokens() }.getOrNull() else null
 
@@ -69,6 +80,10 @@ internal class Translation private constructor(private val context: Context) {
     private var loading: Work? = null
     private var idle: Job? = null
     private var handle = 0L
+    private var engineSetting: TranslationEngine? = null
+    private var activeEngine = TranslationEngine.CPU
+    private val interruptedEngine = prefs.getString("engineStarting", null)
+    private val failedEngines = mutableSetOf<TranslationEngine>()
     @Volatile private var nativeActive = false
     @Volatile private var inferenceMsPerChar: Double? = null
     private var audioRequest: TranslationRequest? = null
@@ -92,6 +107,7 @@ internal class Translation private constructor(private val context: Context) {
     )
 
     init {
+        prefs.edit().remove("engineStarting").apply()
         if (Build.VERSION.SDK_INT >= 29) {
             power.addThermalStatusListener(context.mainExecutor) { status ->
                 if (status >= PowerManager.THERMAL_STATUS_MODERATE && loading?.speculative == true)
@@ -341,13 +357,94 @@ internal class Translation private constructor(private val context: Context) {
         }
     }
 
-    private fun hot(): Boolean =
-        Build.VERSION.SDK_INT >= 29 && power.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE
+    private fun thermalStatus(): Int? =
+        if (Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else null
+
+    private fun hot(): Boolean = (thermalStatus() ?: 0) >= PowerManager.THERMAL_STATUS_MODERATE
 
     private fun closeEngine() {
         if (handle != 0L) NativeTranslation.close(handle)
         handle = 0
-        nativeActive = false
+    }
+
+    private fun dspDirectory(): String {
+        val assetDir = "translation/snapdragon-b13093"
+        val directory = File(context.noBackupFilesDir, assetDir)
+        val assets = context.assets.list(assetDir).orEmpty().filter { it.startsWith("libggml-htp-") }
+        check(assets.isNotEmpty()) { "Pustaka Hexagon tidak tersedia." }
+        for (name in assets) {
+            val file = AtomicFile(File(directory, name))
+            if (file.baseFile.length() > 0) continue
+            val stream = file.startWrite()
+            try {
+                context.assets.open("$assetDir/$name").use { it.copyTo(stream) }
+                file.finishWrite(stream)
+            } catch (error: Exception) {
+                file.failWrite(stream)
+                throw error
+            }
+        }
+        return directory.absolutePath
+    }
+
+    private fun memoryInfo() = ActivityManager.MemoryInfo().also {
+        context.getSystemService(ActivityManager::class.java).getMemoryInfo(it)
+    }
+
+    private fun openEngine(setting: TranslationEngine, workers: Int, ticket: Long,
+        job: kotlin.coroutines.CoroutineContext, forcedFallback: String? = null) {
+        val memory = memoryInfo()
+        if (memory.lowMemory || memory.availMem < TRANSLATION_MODEL_BYTES + 520_000_000L)
+            throw TranslationUnavailable("Memori perangkat tidak cukup. Tutup aplikasi lain dan coba lagi.")
+        val thermal = thermalStatus()
+        var fallback = forcedFallback
+        for (candidate in (if (forcedFallback == null) setting.candidates() else listOf(TranslationEngine.CPU))) {
+            job.ensureActive()
+            val accelerated = candidate != TranslationEngine.CPU
+            if (accelerated) {
+                val unavailable = when {
+                    candidate.name == interruptedEngine -> "Percobaan ${candidate.title} sebelumnya terhenti."
+                    candidate in failedEngines -> "${candidate.title} gagal pada sesi ini."
+                    (thermal ?: 0) >= PowerManager.THERMAL_STATUS_SEVERE -> "Perangkat terlalu panas untuk memuat akselerator."
+                    memory.availMem < TRANSLATION_MODEL_BYTES + 1_200_000_000L -> "RAM tersedia belum cukup untuk akselerator."
+                    else -> null
+                }
+                if (unavailable != null) {
+                    fallback = unavailable
+                    continue
+                }
+                prefs.edit().putString("engineStarting", candidate.name).commit()
+            }
+            val start = SystemClock.elapsedRealtime()
+            handle = try {
+                val directory = when (candidate) {
+                    TranslationEngine.GPU -> File(context.cacheDir, "translation-opencl").absolutePath
+                    TranslationEngine.NPU -> dspDirectory()
+                    else -> null
+                }
+                NativeTranslation.open(model.file.path, workers, ticket, candidate.nativeId, directory)
+            } catch (error: Exception) {
+                android.util.Log.w("TuturiumTranslate", "engine=${candidate.name} openError=${error.javaClass.simpleName}")
+                0L
+            }
+            if (handle != 0L) {
+                engineSetting = setting
+                if (activeEngine != candidate) inferenceMsPerChar = null
+                activeEngine = candidate
+                val elapsed = SystemClock.elapsedRealtime() - start
+                engineStatusMutable.value = TranslationEngineStatus(candidate, elapsed, thermal, fallback)
+                android.util.Log.i("TuturiumTranslate",
+                    "engine=${candidate.name} modelLoadMs=$elapsed availableMb=${memory.availMem / 1_000_000} thermal=$thermal")
+                return
+            }
+            if (accelerated) prefs.edit().remove("engineStarting").commit()
+            job.ensureActive()
+            if (accelerated) {
+                failedEngines += candidate
+                fallback = "${candidate.title} tidak dapat dimulai."
+            }
+        }
+        throw TranslationUnavailable("Model TranslateGemma tidak dapat dimuat. Periksa ruang dan memori perangkat.")
     }
 
     private suspend fun calculate(request: TranslationRequest, document: ReadingDocument,
@@ -401,9 +498,7 @@ internal class Translation private constructor(private val context: Context) {
                 val language = languagesByBlock[index]
                 val output = if (language == to || input.text.none(Char::isLetter)) input.text else {
                     if (digest == null) throw TranslationUnavailable("Unduh model TranslateGemma untuk menerjemahkan.")
-                    val memory = ActivityManager.MemoryInfo()
-                    context.getSystemService(ActivityManager::class.java).getMemoryInfo(memory)
-                    if (memory.lowMemory || (handle == 0L && memory.availMem < 2_900_000_000L)) {
+                    if (memoryInfo().lowMemory) {
                         closeEngine()
                         throw TranslationUnavailable("Memori perangkat tidak cukup. Tutup aplikasi lain dan coba lagi.")
                     }
@@ -415,31 +510,41 @@ internal class Translation private constructor(private val context: Context) {
                     nativeActive = true
                     job.ensureActive()
                     val workers = if (hot()) 1 else minOf(3, Runtime.getRuntime().availableProcessors())
-                    if (handle == 0L) {
-                        val loadStart = SystemClock.elapsedRealtime()
-                        try {
-                            handle = NativeTranslation.open(model.file.path, workers, ticket)
-                            check(handle != 0L)
-                        } catch (error: IllegalStateException) {
-                            job.ensureActive()
-                            throw TranslationUnavailable("Model TranslateGemma tidak dapat dimuat. Periksa ruang dan memori perangkat.")
-                        }
-                        android.util.Log.d("TuturiumTranslate",
-                            "modelLoadMs=${SystemClock.elapsedRealtime() - loadStart} workers=$workers")
-                    }
+                    val setting = engineMutable.value
+                    if (handle != 0L && engineSetting != setting) closeEngine()
+                    if (handle == 0L) openEngine(setting, workers, ticket, job)
                     val start = SystemClock.elapsedRealtime()
                     val prefix = prefixes.getOrPut(language) { prompt(language, to).toByteArray() }
                     val candidate = try {
-                        translate(input.text, prefix, workers, ticket)
+                        try {
+                            translate(input.text, prefix, workers, ticket)
+                        } catch (error: IllegalStateException) {
+                            job.ensureActive()
+                            if (activeEngine == TranslationEngine.CPU) throw error
+                            val failed = activeEngine
+                            failedEngines += failed
+                            closeEngine()
+                            openEngine(setting, workers, ticket, job, "${failed.title} gagal menjalankan inferensi.")
+                            translate(input.text, prefix, workers, ticket)
+                        }
                     } catch (error: IllegalStateException) {
                         job.ensureActive()
                         throw TranslationUnavailable("Mesin terjemahan gagal pada bagian ${index + 1}. Coba lagi.")
                     } catch (error: java.nio.charset.CharacterCodingException) {
                         throw TranslationUnavailable("Teks terjemahan bagian ${index + 1} tidak valid. Coba lagi.")
+                    } finally {
+                        if (prefs.contains("engineStarting")) prefs.edit().remove("engineStarting").commit()
                     }
                     val elapsed = SystemClock.elapsedRealtime() - start
+                    val (prefillMs, decodeMs, promptTokens, outputTokens) = NativeTranslation.timings(handle)
+                    val thermal = thermalStatus()
+                    engineStatusMutable.value = engineStatusMutable.value?.copy(
+                        thermalStatus = thermal, prefillMs = prefillMs,
+                        decodeMs = decodeMs, generatedTokens = outputTokens)
                     android.util.Log.d("TuturiumTranslate",
-                        "page=${request.page} block=$index inferenceMs=$elapsed chars=${input.text.length} workers=$workers")
+                        "page=${request.page} block=$index engine=$activeEngine inferenceMs=$elapsed " +
+                            "prefillMs=$prefillMs promptTokens=$promptTokens decodeMs=$decodeMs " +
+                            "tokens=$outputTokens thermal=$thermal workers=$workers")
                     val sample = elapsed.toDouble() / input.text.length.coerceAtLeast(1)
                     inferenceMsPerChar = inferenceMsPerChar?.let { it * .7 + sample * .3 } ?: sample
                     if (candidate.trim() == input.text.trim() && input.text.count(Char::isLetter) >= 35)
@@ -499,11 +604,13 @@ internal class Translation private constructor(private val context: Context) {
                 file.failWrite(stream)
                 throw error
             }
-            if (!prune) return@runCatching
-            var total = 0L
-            for ((index, entry) in cacheDir.listFiles().orEmpty().sortedByDescending(File::lastModified).withIndex()) {
-                total += entry.length()
-                if (index >= 512 || total > 32L * 1024 * 1024) entry.delete()
+            if (prune) {
+                var total = 0L
+                val entries = cacheDir.listFiles().orEmpty().sortedByDescending(File::lastModified)
+                for ((index, entry) in entries.withIndex()) {
+                    total += entry.length()
+                    if (index >= 512 || total > 32L * 1024 * 1024) entry.delete()
+                }
             }
         }
     }

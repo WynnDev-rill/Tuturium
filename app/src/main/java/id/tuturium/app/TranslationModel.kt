@@ -29,8 +29,9 @@ internal object NativeTranslation {
     external fun epoch(): Long
     external fun cancel()
     external fun generatedTokens(): Int
-    external fun open(path: String, threads: Int, ticket: Long): Long
+    external fun open(path: String, threads: Int, ticket: Long, engine: Int, backendDirectory: String?): Long
     external fun close(handle: Long)
+    external fun timings(handle: Long): LongArray
     external fun translate(handle: Long, prefix: ByteArray, source: ByteArray, suffix: ByteArray,
         threads: Int, ticket: Long): ByteArray?
 }

@@ -1,3 +1,8 @@
+## Tuturium 1.3.39
+
+- Pilih CPU, GPU Adreno OpenCL, NPU Hexagon HTP, atau Otomatis di menu Terjemahan. Akselerasi bergantung pada driver dan RAM yang tersedia. CPU tetap menjadi pilihan awal.
+- Menu menampilkan mesin yang benar-benar dipakai, waktu muat model, waktu prompt, dan laju token. Model TranslateGemma 4B Q4_K_S yang sudah diunduh tetap bisa dipakai.
+
 ## Tuturium 1.3.38
 
 - Cadangan terjemahan bertambah sesuai kecepatan baca dan waktu inferensi terukur. Aplikasi membatasi persiapan saat perangkat panas.
