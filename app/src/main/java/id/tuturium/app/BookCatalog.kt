@@ -59,10 +59,19 @@ internal data class BookCatalogEntry(
     val title: String, val authors: String, val categories: List<String>, val summary: String,
     val cover: String?, val file: String?, val format: BookFileFormat?,
     val language: String? = null, val pages: Int? = null, val site: String? = null,
-    val detail: String? = null
+    val detail: String? = null,
+    val editions: List<BookDownload> = emptyList(),
+    val editionYear: Int? = null,
+    val publisher: String? = null,
+    val isbn: String? = null
 ) {
+    val availableFiles: List<BookDownload> get() = editions.ifEmpty {
+        if (file != null && format != null) listOf(BookDownload(file, format)) else emptyList()
+    }
+    fun forDownload(option: BookDownload) = copy(file = option.url, format = option.format)
     val key: String get() = site ?: detail ?: checkNotNull(file)
 }
+internal data class BookDownload(val url: String, val format: BookFileFormat)
 internal data class BookCatalogSection(val name: String, val url: String)
 internal data class OnlineBookCategory(val id: String, val title: String)
 internal data class BookCatalogPage(
@@ -73,12 +82,14 @@ internal data class BookCatalogPage(
 internal enum class BookFileFormat(val extension: String, val mime: String) {
     EPUB("epub", "application/epub+zip"), PDF("pdf", "application/pdf"),
     DOCX("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
-    TEXT("txt", "text/plain");
+    TEXT("txt", "text/plain"), MOBI("mobi", "application/x-mobipocket-ebook"),
+    AZW3("azw3", "application/vnd.amazon.ebook"), FB2("fb2", "application/x-fictionbook+xml");
 
     companion object {
         fun from(type: String, link: String): BookFileFormat? {
             val mime = type.substringBefore(';').trim()
             return entries.firstOrNull { it.mime.equals(mime, true) }
+                ?: AZW3.takeIf { mime.equals("application/x-mobi8-ebook", true) }
                 ?: entries.firstOrNull {
                     mime in listOf("", "application/octet-stream") &&
                         runCatching { URI(link).path.orEmpty() }.getOrDefault("").endsWith(".${it.extension}", true)
@@ -270,21 +281,38 @@ private fun bookType(type: String, identifier: String): String =
 
 private fun bookEntry(title: String, author: String, tags: List<String>, summary: String,
     kind: String, cover: String?, downloads: List<Pair<String, String>>, base: String?,
-    language: String? = null, pages: Int? = null, site: String? = null, detail: String? = null): BookCatalogEntry? {
+    language: String? = null, pages: Int? = null, site: String? = null, detail: String? = null,
+    date: String? = null, publisher: String? = null, isbn: String? = null): BookCatalogEntry? {
     if (title.isBlank() || !isBookType(kind)) return null
-    val file = downloads.asSequence().mapNotNull { (href, type) ->
+    val files = downloads.asSequence().mapNotNull { (href, type) ->
         val url = catalogUrl(href, base) ?: return@mapNotNull null
         val format = BookFileFormat.from(type, url) ?: return@mapNotNull null
-        url to format
-    }.minByOrNull { it.second.ordinal }
+        BookDownload(url, format)
+    }.distinctBy { it.format }.sortedBy { it.format.ordinal }.toList()
+    val file = files.firstOrNull()
     val sourcePage = site?.let { catalogUrl(it, base) }
     val details = detail?.let { catalogUrl(it, base) }
     if (file == null && sourcePage == null && details == null) return null
     return BookCatalogEntry(title.trim().take(240), author.trim().take(180),
         tags.map(String::trim).filter(String::isNotEmpty).distinct().take(20),
-        Jsoup.parse(summary.take(6000)).text().take(480), cover?.let { catalogUrl(it, base) },
-        file?.first, file?.second, language?.take(60)?.takeIf(String::isNotBlank),
-        pages?.takeIf { it > 0 }, sourcePage, details)
+        Jsoup.parse(summary.take(12000)).text().take(4000), cover?.let { catalogUrl(it, base) },
+        file?.url, file?.format, language?.take(60)?.takeIf(String::isNotBlank),
+        pages?.takeIf { it > 0 }, sourcePage, details, files,
+        date?.let { Regex("^[0-9]{4}(?=$|[-/ ])").find(it.trim())?.value?.toIntOrNull() },
+        publisher?.trim()?.take(160)?.takeIf(String::isNotBlank),
+        isbn?.let(::validCatalogIsbn))
+}
+
+private fun validCatalogIsbn(raw: String): String? {
+    val code = raw.trim().replace(Regex("(?i)^urn:isbn:|^isbn(?:-1[03])?:?"), "")
+        .replace(Regex("[- ]"), "").uppercase(Locale.ROOT)
+    return code.takeIf {
+        if (it.matches(Regex("97[89][0-9]{10}"))) {
+            it.mapIndexed { index, ch -> ch.digitToInt() * if (index % 2 == 0) 1 else 3 }.sum() % 10 == 0
+        } else if (it.matches(Regex("[0-9]{9}[0-9X]"))) {
+            it.mapIndexed { index, ch -> (if (ch == 'X') 10 else ch.digitToInt()) * (10 - index) }.sum() % 11 == 0
+        } else false
+    }
 }
 
 private fun JSONObject.relations(): List<String> = when (val rel = opt("rel")) {
@@ -306,8 +334,11 @@ private fun parseJsonBooks(root: JSONObject, base: String?): BookCatalogPage {
         val tags = item.optJSONArray("categories")?.let { a -> (0 until a.length()).map(a::optString) }.orEmpty()
         bookEntry(item.optString("title"), item.optString("author"), tags, item.optString("summary"),
             item.optString("type"), item.optString("cover"),
-            listOf(item.optString("download") to item.optString("mime")), base,
-            jsonLanguage(item.opt("language")), item.optInt("pages"), item.optString("url"))
+            (item.optJSONArray("downloads").objects().map { it.optString("href") to it.optString("type") } +
+                (item.optString("download") to item.optString("mime"))), base,
+            jsonLanguage(item.opt("language")), item.optInt("pages"), item.optString("url"),
+            date = item.optString("publishedDate").ifBlank { item.optString("year") },
+            publisher = item.optString("publisher"), isbn = item.optString("isbn"))
     }
     val groups = root.optJSONArray("groups").objects()
     val publications = root.optJSONArray("publications").objects() +
@@ -334,7 +365,10 @@ private fun parseJsonBooks(root: JSONObject, base: String?): BookCatalogPage {
             bookType(type, meta.optString("identifier").ifBlank { meta.optString("isbn") }), cover, links.filter { it.relations().isAcquisition() }
                 .map { it.optString("href") to it.optString("type") }, base,
             jsonLanguage(meta.opt("language")), meta.optInt("numberOfPages"),
-            links.firstOrNull { "alternate" in it.relations() && it.optString("type").isWebPage() }?.optString("href"))
+            links.firstOrNull { "alternate" in it.relations() && it.optString("type").isWebPage() }?.optString("href"),
+            date = meta.optString("published"),
+            publisher = meta.optJSONObject("publisher")?.optString("name") ?: (meta.opt("publisher") as? String),
+            isbn = meta.optString("isbn").ifBlank { meta.optString("identifier") })
     }
     val navigation = root.optJSONArray("navigation").objects() +
         groups.flatMap { it.optJSONArray("navigation").objects() }
@@ -426,7 +460,10 @@ private fun parseAtomBooks(input: String, base: String?, provider: BookProvider?
             kind, image, downloads.sortedBy { it.attr("title").contains("no images", true) }
                 .map { knownOpdsHref(it.attr("href"), provider) to it.attr("type") }, base,
             text("dcterms:language").ifBlank { text("dc:language") }.ifBlank { feed.attr("xml:lang") },
-            text("schema:numberOfPages").toIntOrNull(), web, gutenbergDetail)
+            text("schema:numberOfPages").toIntOrNull(), web, gutenbergDetail,
+            date = text("dcterms:issued").ifBlank { text("dc:date") },
+            publisher = text("dcterms:publisher").ifBlank { text("dc:publisher") },
+            isbn = text("dcterms:identifier").ifBlank { text("dc:identifier") })
     }
     val next = feed.children().firstOrNull { it.tagName() == "link" && it.attr("rel") == "next" }
         ?.attr("href")?.let { catalogUrl(it, base) }
@@ -498,7 +535,10 @@ private fun parseStandardWeb(input: String, base: String): BookCatalogPage {
         page.selectFirst("main [property=schema:description]")?.text().orEmpty(), "book",
         edition.selectFirst("[property=schema:thumbnailUrl]")?.attr("content"), files, base,
         edition.selectFirst("[property=schema:inLanguage]")?.attr("content"),
-        edition.selectFirst("[property=schema:numberOfPages]")?.attr("content")?.toIntOrNull(), base)
+        edition.selectFirst("[property=schema:numberOfPages]")?.attr("content")?.toIntOrNull(), base,
+        date = edition.selectFirst("[property=schema:datePublished]")?.attr("content"),
+        publisher = edition.selectFirst("[property=schema:publisher] [property=schema:name]")?.text(),
+        isbn = edition.selectFirst("[property=schema:isbn]")?.attr("content"))
     return BookCatalogPage(listOfNotNull(book))
 }
 
