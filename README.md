@@ -91,6 +91,22 @@ Di **Profil → Akun**, pilih **Masuk dengan Google**. Tuturium meminta izin Goo
 - Navigasi bawah sekarang menghormati area aman tombol navigasi sistem Android.
 - APK **release** dioptimalkan untuk perangkat **ARM64** saja dan memakai R8/resource shrinking. Berbeda dari APK debug universal untuk pengujian emulator. Tidak ada perubahan pada kualitas model OCR atau mesin TTS; perangkat dengan arsitektur x86 atau 32-bit tidak didukung oleh APK release personal ini.
 
+## Katalog Buku
+
+Buka tab **Buku**, lalu **Ekstensi** untuk memilih katalog bawaan Project Gutenberg atau Standard Ebooks. Kedua katalog berisi pilihan buku klasik dan berkas EPUB dari penerbitnya. Sumber bisa dinonaktifkan dari menu yang sama. Setelah dipilih, cari berdasarkan judul atau penulis dan gunakan filter kategori. Tombol **Unduh** menyimpan berkas ke folder **Unduhan** perangkat lewat pengelola unduhan Android. Impor ke Perpustakaan dapat dilakukan terpisah dengan memilih berkas tersebut.
+
+Sumber tambahan dapat berupa tautan HTTPS ke katalog OPDS 1/2 atau katalog JSON sederhana. Untuk OPDS, sertakan jenis **Book** atau **Monograph**, atau ISBN, dan tautan akuisisi langsung. Pencarian mencakup halaman katalog yang telah dimuat. Katalog JSON sederhana memakai objek `books` berisi entri dengan `type: "book"`, `title`, dan `download`. Bidang tambahan yang didukung mencakup `author`, `categories`, `summary`, `cover`, dan `mime`.
+
+Untuk mengimpor konektor versi 1, simpan konfigurasi seperti ini sebagai berkas `.json`. Ganti alamat contoh dengan alamat katalog Anda.
+
+```json
+{
+  "version": 1,
+  "name": "Katalog saya",
+  "catalogUrl": "https://example.org/opds"
+}
+```
+
 ## Terjemahan offline
 
 Buka **Opsi pembaca → Terjemahan** untuk mengaktifkannya pada dokumen, memilih bahasa tujuan, dan mengunduh TranslateGemma 4B Q4_K_S (2,38 GB). Bahasa sumber dideteksi di perangkat dan bisa dikoreksi di menu yang sama. Untuk narasi, siapkan suara offline untuk bahasa tujuan. Pemutar menunjukkan status menunggu jika halaman terjemahan berikutnya belum siap.

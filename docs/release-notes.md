@@ -1,3 +1,8 @@
+## Tuturium 1.3.34
+
+- Tab **Buku** menyediakan katalog pilihan dengan sampul, pencarian judul atau penulis, dan filter kategori.
+- Aktifkan sumber dari **Ekstensi**, tambahkan katalog HTTPS, atau impor konektor JSON. Unduhan disimpan ke folder **Unduhan** Android.
+
 ## Tuturium 1.3.33
 
 - **Terjemahan** di menu pembaca mendeteksi bahasa sumber dan memakai TranslateGemma 4B yang diunduh sekali. Model berjalan di perangkat.
