@@ -7,6 +7,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
@@ -70,8 +71,16 @@ class TranslationReaderTest {
             assertTrue(translation.fetchSemanticsNode().boundsInWindow.top <
                 bookmark.fetchSemanticsNode().boundsInWindow.top)
             translation.performClick()
-            compose.onNodeWithText("Unduh model").assertIsDisplayed()
-            compose.onNodeWithContentDescription("Aktifkan terjemahan dokumen").performClick()
+            compose.onNodeWithText("Unduh model").performScrollTo().assertIsDisplayed()
+            val previousEngine = translator.engine.value
+            try {
+                compose.onNodeWithText("Mesin inferensi").performScrollTo().performClick()
+                compose.onNodeWithText("GPU Adreno (OpenCL)").performClick()
+                compose.runOnIdle { assertEquals(TranslationEngine.GPU, translator.engine.value) }
+            } finally {
+                compose.runOnIdle { translator.selectEngine(previousEngine) }
+            }
+            compose.onNodeWithContentDescription("Aktifkan terjemahan dokumen").performScrollTo().performClick()
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             compose.onNodeWithContentDescription("Nonaktifkan terjemahan").assertIsDisplayed()
             compose.waitUntil(30_000) {

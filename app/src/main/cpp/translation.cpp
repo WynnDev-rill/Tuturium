@@ -1,8 +1,15 @@
 #include <jni.h>
 #include <llama.h>
+#include <ggml-backend.h>
+#if defined(__aarch64__)
+#include <android/log.h>
+#include <dlfcn.h>
+#endif
 
 #include <atomic>
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -13,13 +20,45 @@ std::atomic<int64_t> epoch{0};
 std::atomic<int> generated_tokens{0};
 constexpr int context_length = 4096;
 constexpr int batch_size = 192;
+using Clock = std::chrono::steady_clock;
 
 struct Session {
     std::unique_ptr<llama_model, decltype(&llama_model_free)> model{nullptr, llama_model_free};
     std::unique_ptr<llama_context, decltype(&llama_free)> context{nullptr, llama_free};
     std::vector<llama_token> cached_prefix;
     int64_t ticket = 0;
+    jlong prefill_ms = 0;
+    jlong decode_ms = 0;
+    int prompt_tokens = 0;
 };
+
+jlong elapsed_ms(Clock::time_point start) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
+}
+
+ggml_backend_dev_t accelerator(const char *library, const char *symbol) {
+#if defined(__aarch64__)
+    // The backend and its registry must stay loaded while GGML can reference them.
+    void *plugin = dlopen(library, RTLD_NOW | RTLD_LOCAL);
+    if (!plugin) {
+        __android_log_print(ANDROID_LOG_INFO, "TuturiumTranslate", "%s: %s", library, dlerror());
+        return nullptr;
+    }
+    const auto make_registry = reinterpret_cast<ggml_backend_reg_t (*)()>(dlsym(plugin, symbol));
+    const auto registry = make_registry ? make_registry() : nullptr;
+    if (registry && ggml_backend_reg_dev_count(registry) > 0) {
+        const auto device = ggml_backend_reg_dev_get(registry, 0);
+        if (device) {
+            ggml_backend_register(registry);
+            __android_log_print(ANDROID_LOG_INFO, "TuturiumTranslate", "device=%s",
+                                ggml_backend_dev_description(device));
+            return device;
+        }
+    }
+    dlclose(plugin);
+#endif
+    return nullptr;
+}
 
 bool cancelled(void *payload) {
     return epoch.load() != *static_cast<int64_t *>(payload);
@@ -68,19 +107,42 @@ Java_id_tuturium_app_NativeTranslation_generatedTokens(JNIEnv *, jobject) {
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_id_tuturium_app_NativeTranslation_open(JNIEnv *env, jobject, jstring path, jint threads,
-                                           jlong ticket) {
+                                           jlong ticket, jint engine, jstring backend_directory) {
     generated_tokens.store(0, std::memory_order_relaxed);
     static const bool initialized = [] { llama_backend_init(); return true; }();
     (void) initialized;
-    const char *name = env->GetStringUTFChars(path, nullptr);
-    if (!name) return 0;
     auto session = std::make_unique<Session>();
     session->ticket = ticket;
+    ggml_backend_dev_t device = nullptr;
+    if (engine != 0 && backend_directory) {
+        const char *directory = env->GetStringUTFChars(backend_directory, nullptr);
+        if (!directory) return 0;
+        if (engine == 1) {
+            setenv("GGML_OPENCL_KERNEL_CACHE_DIR", directory, 1);
+        } else if (engine == 2) {
+            setenv("GGML_HEXAGON_LIBHTP_DIR", directory, 1);
+            // Avoid HMX's default W8A8 activation quantization for translations.
+            setenv("GGML_HEXAGON_MM_SELECT", "2", 1);
+        }
+        env->ReleaseStringUTFChars(backend_directory, directory);
+        if (engine == 1) {
+            static const auto gpu = accelerator("libggml-opencl.so", "ggml_backend_opencl_reg");
+            device = gpu;
+        } else if (engine == 2) {
+            static const auto npu = accelerator("libggml-hexagon.so", "ggml_backend_hexagon_reg");
+            device = npu;
+        }
+    }
+    if ((engine != 0 && !device) || cancelled(&session->ticket)) return 0;
+    ggml_backend_dev_t devices[] = {device, nullptr};
     auto params = llama_model_default_params();
-    params.n_gpu_layers = 0;
+    params.devices = devices;
+    params.n_gpu_layers = device ? -1 : 0;
     params.load_mode = LLAMA_LOAD_MODE_MMAP;
     params.progress_callback = [](float, void *data) { return !cancelled(data); };
     params.progress_callback_user_data = &session->ticket;
+    const char *name = env->GetStringUTFChars(path, nullptr);
+    if (!name) return 0;
     session->model.reset(llama_model_load_from_file(name, params));
     env->ReleaseStringUTFChars(path, name);
     if (!session->model) {
@@ -93,6 +155,7 @@ Java_id_tuturium_app_NativeTranslation_open(JNIEnv *env, jobject, jstring path, 
     context.n_ubatch = batch_size;
     context.n_threads = threads;
     context.n_threads_batch = threads;
+    context.op_offload = device != nullptr;
     context.abort_callback = cancelled;
     context.abort_callback_data = &session->ticket;
     session->context.reset(llama_init_from_model(session->model.get(), context));
@@ -106,6 +169,16 @@ Java_id_tuturium_app_NativeTranslation_open(JNIEnv *env, jobject, jstring path, 
 extern "C" JNIEXPORT void JNICALL
 Java_id_tuturium_app_NativeTranslation_close(JNIEnv *, jobject, jlong handle) {
     delete reinterpret_cast<Session *>(handle);
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_id_tuturium_app_NativeTranslation_timings(JNIEnv *env, jobject, jlong handle) {
+    const auto &session = *reinterpret_cast<Session *>(handle);
+    const jlong values[] = {session.prefill_ms, session.decode_ms, session.prompt_tokens,
+                            generated_tokens.load(std::memory_order_relaxed)};
+    const auto result = env->NewLongArray(4);
+    if (result) env->SetLongArrayRegion(result, 0, 4, values);
+    return result;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
@@ -137,18 +210,25 @@ Java_id_tuturium_app_NativeTranslation_translate(JNIEnv *env, jobject, jlong han
         // Gemma's sliding window can evict the prefix. Metadata-only clear is
         // sufficient for a fresh sequence if the exact prefix is no longer live.
         if (!reuse_prefix) llama_memory_clear(memory, false);
-        for (size_t i = reuse_prefix ? prompt_prefix.size() : 0; i < tokens.size(); i += batch_size) {
+        const size_t start = reuse_prefix ? prompt_prefix.size() : 0;
+        const auto prefill_start = Clock::now();
+        for (size_t i = start; i < tokens.size(); i += batch_size) {
             decode(session, tokens.data() + i, std::min<size_t>(batch_size, tokens.size() - i));
         }
+        llama_synchronize(context);
+        session.prefill_ms = elapsed_ms(prefill_start);
+        session.prompt_tokens = static_cast<int>(tokens.size() - start);
         session.cached_prefix = std::move(prompt_prefix);
 
         std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler(
             llama_sampler_init_greedy(), llama_sampler_free);
+        const auto decode_start = Clock::now();
         std::string result;
         for (int i = 0; i < budget - 1; ++i) {
             if (cancelled(&session.ticket)) throw std::runtime_error("Terjemahan dibatalkan.");
             auto token = llama_sampler_sample(sampler.get(), context, -1);
             if (llama_vocab_is_eog(vocab, token)) {
+                session.decode_ms = elapsed_ms(decode_start);
                 const auto output = env->NewByteArray(result.size());
                 if (output) env->SetByteArrayRegion(output, 0, result.size(),
                     reinterpret_cast<const jbyte *>(result.data()));

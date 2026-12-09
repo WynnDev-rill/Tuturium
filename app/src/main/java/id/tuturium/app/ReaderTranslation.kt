@@ -3,6 +3,7 @@ package id.tuturium.app
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.progressSemantics
@@ -33,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.util.Locale
 import kotlinx.coroutines.delay
 
 @Composable
@@ -40,6 +42,8 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
     source: String?, detecting: Boolean, change: (TranslationSettings) -> Unit,
     onDelete: () -> Unit, dismiss: () -> Unit) {
     val model by translator.model.state.collectAsStateWithLifecycle()
+    val engine by translator.engine.collectAsStateWithLifecycle()
+    val engineStatus by translator.engineStatus.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         translator.model.download()
@@ -51,10 +55,32 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
         else translator.model.download()
     }
     var language by remember { mutableStateOf<String?>(null) }
+    var chooseEngine by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val names = remember(translator) { translator.languages.keys.sortedBy(translator::name) }
     TuturiumSheet(onDismissRequest = dismiss, containerColor = SpeechifyPanel) {
-        if (language != null) {
+        if (chooseEngine) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { chooseEngine = false }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali") }
+                Text("Mesin inferensi", style = MaterialTheme.typography.titleLarge)
+            }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                TranslationEngine.entries.forEach { option ->
+                    val description = when (option) {
+                        TranslationEngine.AUTO -> "Coba GPU, lalu NPU, lalu CPU"
+                        TranslationEngine.GPU, TranslationEngine.NPU -> "Eksperimental · beralih ke CPU jika gagal"
+                        TranslationEngine.CPU -> null
+                    }
+                    ListItem(headlineContent = { Text(option.title) },
+                        supportingContent = if (description != null) { { Text(description) } } else null,
+                        trailingContent = { RadioButton(engine == option, onClick = null) },
+                        modifier = Modifier.clickable {
+                            translator.selectEngine(option)
+                            chooseEngine = false
+                        })
+                }
+            }
+        } else if (language != null) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { language = null }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali") }
                 Text(if (language == "target") "Bahasa tujuan" else "Bahasa sumber",
@@ -113,6 +139,19 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
                 Text("TranslateGemma 4B", style = MaterialTheme.typography.titleMedium)
                 Text("2,38 GB · Q4_K_S · Inferensi offline setelah diunduh",
                     style = MaterialTheme.typography.bodySmall, color = SpeechifyMuted)
+                ListItem(headlineContent = { Text("Mesin inferensi") },
+                    supportingContent = { Text(engine.title) },
+                    modifier = Modifier.clickable { chooseEngine = true })
+                engineStatus?.let { status ->
+                    val speed = status.tokensPerSecond?.let { String.format(Locale.getDefault(), "%.1f token/dtk", it) }
+                    val timing = listOfNotNull("Muat ${status.loadMs} ms",
+                        status.prefillMs?.let { "Prompt $it ms" }, speed).joinToString(" · ")
+                    Text("Terakhir digunakan · ${status.engine.title}\n$timing",
+                        style = MaterialTheme.typography.bodySmall, color = SpeechifyMuted)
+                    if ((status.thermalStatus ?: 0) >= PowerManager.THERMAL_STATUS_MODERATE)
+                        Text("Perangkat panas · cadangan halaman dibatasi", style = MaterialTheme.typography.bodySmall)
+                    status.fallback?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
                 val received = model.received
                 model.error?.let { Text(it, color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(top = 8.dp)) }

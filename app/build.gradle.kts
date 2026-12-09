@@ -27,6 +27,39 @@ val fetchSherpa = tasks.register("fetchSherpaRuntime") {
     }
 }
 
+// This is the matching upstream Snapdragon build of the two optional GGML backends.
+val snapdragonRuntime = layout.buildDirectory.dir("translation-snapdragon/b13093")
+val fetchSnapdragon = tasks.register("fetchSnapdragonRuntime") {
+    outputs.dir(snapdragonRuntime)
+    doLast {
+        val archive = temporaryDir.resolve("llama-b13093-bin-android-arm64-snapdragon.tar.gz")
+        val digest = "88514dc33899f4ae77bb6e7f623f03ac339aef008d70ab322a8ebab7c5860807"
+        fun verified(): Boolean = archive.isFile && MessageDigest.getInstance("SHA-256")
+            .digest(archive.readBytes()).joinToString("") { "%02x".format(it.toInt() and 255) } == digest
+        if (!verified()) {
+            URI("https://github.com/ggml-org/llama.cpp/releases/download/b13093/${archive.name}")
+                .toURL().openStream().use { input -> archive.outputStream().use { input.copyTo(it) } }
+        }
+        check(verified()) { "Checksum of the llama.cpp Snapdragon runtime does not match." }
+        val root = snapdragonRuntime.get().asFile
+        val distribution = tarTree(resources.gzip(archive))
+        copy {
+            from(distribution)
+            include("*/lib/libggml-opencl.so", "*/lib/libggml-hexagon.so")
+            eachFile { path = name }
+            includeEmptyDirs = false
+            into(root.resolve("jni/arm64-v8a"))
+        }
+        copy {
+            from(distribution)
+            include("*/lib/libggml-htp-v*.so", "*/LICENSE")
+            eachFile { path = name }
+            includeEmptyDirs = false
+            into(root.resolve("assets/translation/snapdragon-b13093"))
+        }
+    }
+}
+
 android {
     namespace = "id.tuturium.app"
     compileSdk = 35
@@ -42,13 +75,15 @@ android {
         resourceConfigurations += listOf("en", "id")
         minSdk = 26
         targetSdk = 35
-        versionCode = 10338
-        versionName = "1.3.38"
+        versionCode = 10339
+        versionName = "1.3.39"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Client IDs are public identifiers, not OAuth client secrets.
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID",
             "\"662121711161-ukckhlfgtelnb8h85i69alnh1v5kldtp.apps.googleusercontent.com\"")
     }
+    sourceSets["main"].jniLibs.srcDir(snapdragonRuntime.map { it.dir("jni") })
+    sourceSets["main"].assets.srcDir(snapdragonRuntime.map { it.dir("assets") })
     signingConfigs {
         if (keyPath.isPresent) create("production") {
             storeFile = file(keyPath.get())
@@ -88,6 +123,8 @@ android {
     )
     packaging.jniLibs.pickFirsts += setOf("**/libc++_shared.so")
 }
+
+tasks.named("preBuild") { dependsOn(fetchSnapdragon) }
 kotlin { compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 dependencies {
     implementation(files(sherpaAar).builtBy(fetchSherpa))
