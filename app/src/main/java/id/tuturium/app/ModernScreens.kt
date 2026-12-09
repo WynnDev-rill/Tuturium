@@ -364,7 +364,7 @@ private fun NavTab(title: String, icon: androidx.compose.ui.graphics.vector.Imag
 @Composable
 fun ModernProfile(onBack: () -> Unit, onAccount: () -> Unit, onStats: () -> Unit,
     onSettings: () -> Unit, onVoices: () -> Unit, onStorage: () -> Unit,
-    onTrash: () -> Unit, onUpdate: () -> Unit, onAbout: () -> Unit) {
+    onTrash: () -> Unit, onUpdate: () -> Unit, onAbout: () -> Unit, onBookSources: () -> Unit) {
     val cloud by TuturiumCloud.state.collectAsStateWithLifecycle()
     LazyColumn(Modifier.fillMaxSize().background(Color.Black),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
@@ -404,6 +404,7 @@ fun ModernProfile(onBack: () -> Unit, onAccount: () -> Unit, onStats: () -> Unit
                 Column {
                     ProfileEntry(Icons.Rounded.Headphones, "Mendengarkan", onSettings)
                     ProfileEntry(Icons.Rounded.RecordVoiceOver, "Pustaka Suara", onVoices, "Suara Indonesia")
+                    ProfileEntry(Icons.Rounded.MenuBook, "Sumber buku", onBookSources)
                     ProfileEntry(Icons.Rounded.Storage, "Penyimpanan & Data", onStorage)
                     ProfileEntry(Icons.Rounded.DeleteOutline, "File yang Dihapus", onTrash)
                 }
