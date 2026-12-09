@@ -637,6 +637,7 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                     Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 9.dp),
                     running = translationError == null && (detectingSource || workingTranslation == translationRequest),
                     problem = translationError != null,
+                    tokenCount = translator::generatedTokens,
                     onClick = { panel = "translationStatus" }
                 )
             }
