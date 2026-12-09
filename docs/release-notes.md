@@ -1,3 +1,10 @@
+## Tuturium 1.3.37
+
+- Kelola beberapa sumber katalog secara bersamaan, dengan checkbox, pilihan aktifkan/nonaktifkan semua, dan migrasi otomatis sumber lama. Di tab Buku, pilih katalog aktif lewat chip sumber.
+- Tombol terjemahan di toolbar pembaca langsung mengaktifkan atau menonaktifkan terjemahan dokumen; status dan pengaturan bahasa tetap tersinkron dengan menu Terjemahan.
+- Indikator berputar muncul selama pekerjaan nyata, menampilkan persentase blok selesai dan hitungan token aktual dari mesin native. Tidak ada persentase interpolasi buatan. Ketuk indikator untuk melihat detail atau kesalahan.
+- Model TranslateGemma 4B, format Q4_K_S, identitas aplikasi dan konfigurasi signing tetap dipertahankan.
+
 ## Tuturium 1.3.35
 
 - **Buku** mengambil daftar langsung dari sumber online. Kelola dan pilih katalog lintas bahasa di **Pengaturan → Sumber buku**, tanpa tombol **Ekstensi**.
