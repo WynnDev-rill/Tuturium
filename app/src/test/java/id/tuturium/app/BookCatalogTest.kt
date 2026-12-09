@@ -216,4 +216,10 @@ class BookCatalogTest {
         assertEquals("https://pustaka.asis.id/katalog?collection=buku&page=2", page.next)
         assertEquals("https://pustaka.asis.id/katalog?collection=buku&q=Cerita+Rakyat", source.onlineSearch("Cerita Rakyat"))
     }
+    @Test fun genreLabelsCombineKnownTopicsAndKeepUnmappedSubjects() {
+        assertEquals("Kecerdasan Buatan (AI)", bookGenreLabel("Technology > Artificial Intelligence"))
+        assertEquals("Sejarah", bookGenreLabel("Historia"))
+        assertEquals("Biologi", bookGenreLabel("Biología"))
+        assertEquals("Historical novels", bookGenreLabel("Historical novels"))
+    }
 }
