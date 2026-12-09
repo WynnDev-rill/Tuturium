@@ -45,6 +45,7 @@ fun Tuturium(model: TuturiumModel) {
     val playbackErrors = remember { ReadingService.state.map { it.error }.distinctUntilChanged() }
     val playbackError by playbackErrors.collectAsStateWithLifecycle(null)
     var tab by rememberSaveable { mutableStateOf("home") }
+    var bookSourcesOrigin by rememberSaveable { mutableStateOf("profile") }
     var showAddSheet by remember { mutableStateOf(false) }
     var libraryFolder by remember { mutableStateOf<String?>(null) }
     var addFolderTarget by remember { mutableStateOf<String?>(null) }
@@ -131,6 +132,8 @@ fun Tuturium(model: TuturiumModel) {
             showAddSheet -> showAddSheet = false
             model.showUpdate -> model.showUpdate = false
             model.reader != null -> model.closeReader()
+            tab in listOf("book_sources_manage", "book_sources_catalog") -> tab = "book_sources"
+            tab == "book_sources" -> tab = bookSourcesOrigin
             tab in listOf("account", "stats", "settings", "voices", "storage", "trash", "updates", "about") -> tab = "profile"
             else -> tab = "home"
         }
@@ -201,12 +204,19 @@ fun Tuturium(model: TuturiumModel) {
                         LibraryV2(model, playback, onAdd = { showAdd(it) }, folderRefresh = folderRefresh,
                             onFolderChanged = { libraryFolder = it })
                     }
-                    "books" -> BookCatalogScreen(visible = screen == target, showStatus = { model.status = it })
+                    "books" -> BookCatalogScreen(visible = screen == target,
+                        onSources = { bookSourcesOrigin = "books"; tab = "book_sources" }, showStatus = { model.status = it })
+                    "book_sources" -> BookSourcesSettings(onBack = { tab = bookSourcesOrigin },
+                        onManage = { tab = "book_sources_manage" }, onCatalog = { tab = "book_sources_catalog" })
+                    "book_sources_manage", "book_sources_catalog" -> ManageBookSourcesScreen(
+                        catalog = target == "book_sources_catalog", onBack = { tab = "book_sources" },
+                        showStatus = { model.status = it })
                     "profile" -> ModernProfile(
                         onBack = { tab = "home" },
                         onAccount = { tab = "account" },
                         onStats = { tab = "stats" },
                         onSettings = { tab = "settings" },
+                        onBookSources = { bookSourcesOrigin = "profile"; tab = "book_sources" },
                         onVoices = { tab = "voices" },
                         onStorage = { model.refresh(); tab = "storage" },
                         onTrash = { model.refresh(); tab = "trash" },
