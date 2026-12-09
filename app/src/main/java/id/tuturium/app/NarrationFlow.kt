@@ -29,34 +29,64 @@ private fun normalizedCharacter(char: Char): String = when (char) {
 private val maybeRomanHeading = Regex("""\b[IVXLCDM]{1,15}\b""")
 private val sensitiveTokens = Regex("""(?i:https?://|www\.)[^\s<>]+|[\p{L}\d._%+-]+@[\p{L}\d.-]+\.[\p{L}]{2,}""")
 
+private val capitalWords = Regex("""(?<![\p{L}\p{M}\p{N}_])[\p{Lu}\p{M}]{2,}(?![\p{L}\p{M}\p{N}_])""")
+private val compoundCodes = Regex("""(?<![\p{L}\p{N}_])(?=[A-Z0-9_./-]*[0-9])[A-Z][A-Z0-9]*(?:[-_/][A-Z0-9]+)+(?![\p{L}\p{N}_])""")
+private val spelledInitialisms = "AI APK ASN BPJS BPK BPS CPU CSS DPR DPRD DPT GPU HTML HTTP HTTPS IKN IP KPK KPU KTP MPR NIK NKRI NPWP OCR OTP PBB PDF PHK PNS PPN PPH PT RI RR RRT SD SDM SMA SMK SMP SOP TNI TTS UI UMKM URL USB UU UUD VPN".split(' ').toSet()
+private val preservedAcronyms = "ABRI AC ACLU AIDS ASEAN AS BI BPOM BRICS BUMD BUMN DOI EPUB EU FIFA G20 HIV IBM IDR IMF IPA IPS ISO JSON NATO NASA OJK OPEC PISA PKI RS RSUD SIM SNI SQL UIN UK UN UNESCO UNICEF US USA USD WA WHO WIB WITA WIT WTO XML ZIP".split(' ').toSet()
+private val shortWords = "ADA AIR AKU ANAK API APA BAB BAU BIS BLOK CAT DAN DIA DRUM DUA EJA ERA ES GAS GRUP HAM HAK HAL HEI IA IBU INI ISI ITU JAM JAS KAU KLIK KLUB KUE LEM MAP MAU MIE OJEK OBAT OLI OM PAK PAS PIL PRA RAK REK REL RUM SAH SEL SET SI SKOR SUP TAK TEH TEKS TES TIM TOS STOK STRES TREN TRIK TRUK UJI UAP VAN YA YUK".split(' ').toSet()
+private val fireContext = Regex("""(?i)\b(?:air|nyala|menyala|pemadam|unggun|asap|kompor|bara|bakar|terbakar|padam|memadamkan|lilin|kobaran|membara)\b""")
+private val letterSounds = "a be ce de e ef ge ha i je ka el em en o pe ki er es te u ve we eks ye zet".split(' ')
+
+private data class NarrationEdit(val range: IntRange, val value: String, val keepOffsets: Boolean = false)
+
+private fun capitalEdits(text: String): Sequence<NarrationEdit> {
+    val protected = (sensitiveTokens.findAll(text) + compoundCodes.findAll(text)).map { it.range }.toList()
+    val first = text.indexOfFirst(Char::isLetterOrDigit)
+    return capitalWords.findAll(text).mapNotNull { match ->
+        if (protected.any { match.range.first in it }) return@mapNotNull null
+        val word = match.value
+        if (word in spelledInitialisms || word == "API" && !fireContext.containsMatchIn(text)) {
+            return@mapNotNull NarrationEdit(match.range, word.map { letterSounds[it - 'A'] }.joinToString(" "))
+        }
+        if (word in preservedAcronyms || parseRomanNumber(word) != null) return@mapNotNull null
+        val decomposed = java.text.Normalizer.normalize(word, java.text.Normalizer.Form.NFD)
+        if (word !in shortWords && (word.length < 4 || decomposed.count { it in "AEIOU" } < 2)) return@mapNotNull null
+        val lower = word.lowercase(java.util.Locale.ROOT)
+        val readable = if (match.range.first == first) lower.replaceFirstChar { it.titlecaseChar() } else lower
+        NarrationEdit(match.range, readable, keepOffsets = readable.length == word.length)
+    }
+}
+
 internal fun PreparedSpeech.normalizedForNarration(): PreparedSpeech {
     val mutableTypography = "\u00ad\u200b\ufb01\ufb02\r\n\t\u00a0\u202f"
     val needsNumbers = text.any { it.isDigit() || it in "×÷=≠<>≤≥√⁰¹²³⁴⁵⁶⁷⁸⁹+−-*±≈∞" } ||
         maybeRomanHeading.containsMatchIn(text)
     val abbreviationsInText = if ('.' in text) abbreviations.findAll(text).toList() else emptyList()
-    if (!needsNumbers && abbreviationsInText.isEmpty() && text.none { it in mutableTypography }) return this
+    if (!needsNumbers && !capitalWords.containsMatchIn(text) && abbreviationsInText.isEmpty() && text.none { it in mutableTypography }) return this
     val protected = if (abbreviationsInText.isEmpty()) emptyList() else
         sensitiveTokens.findAll(text).map { it.range }.toList()
     val numbers = if (needsNumbers) indonesianNumberReplacements(text) else emptySequence()
-    val replacements = (numbers + abbreviationsInText.asSequence().filter { word ->
-        protected.none { word.range.first in it }
-    }.map { it.range to expandedAbbreviation(it.value) }).sortedBy { it.first.first }.iterator()
+    val replacements = (numbers.map { NarrationEdit(it.first, it.second) } +
+        abbreviationsInText.asSequence().filter { word -> protected.none { word.range.first in it } }
+            .map { NarrationEdit(it.range, expandedAbbreviation(it.value)) } +
+        listOfNotNull(romanHeadingReplacement(text)?.let { NarrationEdit(it.first, it.second) }).asSequence() +
+        capitalEdits(text)).sortedBy { it.range.first }.iterator()
     var replacement = if (replacements.hasNext()) replacements.next() else null
     val normalized = StringBuilder(text.length)
     val sourceStarts = ArrayList<Int>(text.length)
     val sourceEnds = ArrayList<Int>(text.length)
     var index = 0
     while (index < text.length) {
-        while (replacement != null && replacement.first.first < index) {
+        while (replacement != null && replacement.range.first < index) {
             replacement = if (replacements.hasNext()) replacements.next() else null
         }
-        val match = replacement?.takeIf { it.first.first == index }
-        val end = match?.first?.last ?: index
-        val value = match?.second ?: normalizedCharacter(text[index])
-        for (character in value) {
+        val match = replacement?.takeIf { it.range.first == index }
+        val end = match?.range?.last ?: index
+        val value = match?.value ?: normalizedCharacter(text[index])
+        for ((position, character) in value.withIndex()) {
             normalized.append(character)
-            sourceStarts += offsets[index]
-            sourceEnds += ends[end]
+            sourceStarts += offsets[if (match?.keepOffsets == true) index + position else index]
+            sourceEnds += ends[if (match?.keepOffsets == true) index + position else end]
         }
         index = end + 1
     }

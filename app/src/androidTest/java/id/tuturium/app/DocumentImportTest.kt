@@ -89,6 +89,38 @@ class DocumentImportTest {
         }
     }
 
+    @Test fun docxPreviewMapsRepeatedWordsAndCrossPageSpeechToTheirExactOffsets() = runBlocking {
+        val paragraph = "sorotan ".repeat(132) + "penutup."
+        checkImport("Sorotan.docx", { file ->
+            val body = (1..14).joinToString("") {
+                "<w:p><w:r><w:t>Pengantar untuk memulai pada baris $it.</w:t></w:r></w:p>"
+            } + "<w:p><w:r><w:t>$paragraph</w:t></w:r></w:p>"
+            zip(file, mapOf("word/document.xml" to
+                "<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'>" +
+                "<w:body>$body</w:body></w:document>"))
+        }) { book, doc ->
+            val preview = DocxPagePreviews.open(context, book, doc)
+            val all = preview.firstPassByPage.keys.sorted().map { preview.words(it) }
+            val repeats = all.flatten().filter { it.text == "sorotan" }
+            assertEquals(132, repeats.size)
+            assertEquals(132, repeats.map { it.selection }.distinct().size)
+            assertTrue(all.count { page -> page.any { it.text == "sorotan" } } > 1)
+            for ((page, hits) in all.withIndex()) for (hit in hits) {
+                val selection = checkNotNull(hit.selection)
+                assertTrue(doc.passes[selection.passIndex].text.startsWith(hit.text, selection.offset))
+                if (hit.left >= 0f && hit.right > hit.left && hit.right <= 1f) {
+                    val tapped = nearestPdfWord(hits, (hit.left + hit.right) / 2f, (hit.top + hit.bottom) / 2f)
+                    assertEquals(hit.selection, tapped?.selection)
+                }
+                assertEquals(page, preview.pageForPass(selection.passIndex, selection.offset))
+                val highlight = pdfHighlightWords(hits, selection.passIndex,
+                    selection.offset until selection.offset + hit.text.length)
+                assertTrue(hit in highlight)
+            }
+            assertEquals(preview, DocxPagePreviews.open(context, book, doc))
+        }
+    }
+
     @Test fun epubFollowsSpineAndDecodesEscapedEntryPath() = runBlocking {
         checkImport("Buku.epub", { file ->
             zip(file, linkedMapOf(
@@ -105,6 +137,37 @@ class DocumentImportTest {
             assertEquals("Buku Uji", book.title)
             assertEquals(listOf("Bab A", "Bab B"), doc.sections.map { it.title })
             assertTrue(doc.sections.first().text.contains("Kalimat awal."))
+        }
+    }
+
+    @Test fun largeBooksKeepTheirEndingAfterImportAndReload() = runBlocking {
+        val phrase = "Ini kalimat panjang untuk menguji dokumen yang besar. ".repeat(150)
+        val paragraphs = List(270) { phrase + "Paragraf ${it + 1}." }
+        check(paragraphs.sumOf { it.length } > 2_000_000)
+        val ending = "Penanda akhir buku."
+        val paragraphsWithEnd = paragraphs + ending
+        checkImport("Buku-panjang.txt", { it.writeText(paragraphsWithEnd.joinToString("\n")) }) { _, doc ->
+            assertTrue(doc.sections.sumOf { it.text.length } > 2_000_000)
+            assertEquals(ending, doc.passes.last().text)
+        }
+        checkImport("Buku-panjang.docx", { file ->
+            val xml = paragraphsWithEnd.joinToString("") { "<w:p><w:r><w:t>$it</w:t></w:r></w:p>" }
+            zip(file, mapOf("word/document.xml" to
+                "<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'>" +
+                "<w:body>$xml</w:body></w:document>"))
+        }) { _, doc ->
+            assertTrue(doc.sections.sumOf { it.text.length } > 2_000_000)
+            assertEquals(ending, doc.passes.last().text)
+        }
+        checkImport("Buku-panjang.epub", { file ->
+            zip(file, mapOf(
+                "META-INF/container.xml" to "<container><rootfiles><rootfile full-path='book.opf'/></rootfiles></container>",
+                "book.opf" to "<package><manifest><item id='a' href='a.xhtml' media-type='application/xhtml+xml'/></manifest><spine><itemref idref='a'/></spine></package>",
+                "a.xhtml" to paragraphsWithEnd.joinToString("", "<html><body>", "</body></html>") { "<p>$it</p>" }
+            ))
+        }) { _, doc ->
+            assertTrue(doc.sections.sumOf { it.text.length } > 2_000_000)
+            assertEquals(ending, doc.passes.last().text)
         }
     }
 

@@ -111,13 +111,30 @@ private fun clockWords(text: String): String {
     else " ${parts[1].underThousand()}" + if (parts.size == 3) " ${parts[2].underThousand()} detik" else ""
 }
 
-private fun romanWords(text: String): String {
-    val value = text.substringAfterLast(' ')
-    if (!roman.matches(value)) return text
+internal fun parseRomanNumber(value: String): Int? {
+    if (value.isEmpty() || !roman.matches(value)) return null
     val table = mapOf('I' to 1, 'V' to 5, 'X' to 10, 'L' to 50, 'C' to 100, 'D' to 500, 'M' to 1000)
     val numbers = value.map { table.getValue(it) }
-    val total = numbers.indices.sumOf { if (numbers[it] < numbers.getOrElse(it + 1) { 0 }) -numbers[it] else numbers[it] }
-    return text.substringBeforeLast(' ') + " " + total.toString().spellInteger()
+    return numbers.indices.sumOf { if (numbers[it] < numbers.getOrElse(it + 1) { 0 }) -numbers[it] else numbers[it] }
+}
+
+private fun romanWords(text: String): String {
+    val split = text.indexOfLast(Char::isWhitespace)
+    val total = parseRomanNumber(text.substring(split + 1)) ?: return text
+    return text.substring(0, split).trimEnd() + " " + total.toString().spellInteger()
+}
+
+private val numberedRomanHeading = Regex("""^\s*([IVXLCDM]{1,8})[.)](?=\s|$)""")
+private val headingVocabulary = Regex("""(?i)^(?:pendahuluan|pengantar|kesimpulan|pembahasan|lampiran|daftar\s+isi|latar\s+belakang|penutup|metodologi|tujuan|ringkasan)\b""")
+internal fun romanHeadingReplacement(text: String): Pair<IntRange, String>? {
+    val match = numberedRomanHeading.find(text) ?: return null
+    val group = match.groups[1] ?: return null
+    val number = parseRomanNumber(group.value)?.takeIf { it in 1..100 } ?: return null
+    val rest = text.substring(match.range.last + 1).trim()
+    val letters = rest.filter(Char::isLetter)
+    if (!headingVocabulary.containsMatchIn(rest) &&
+        (group.value.length < 2 || letters.length < 5 || !letters.all(Char::isUpperCase))) return null
+    return group.range to number.toString().spellInteger()
 }
 
 internal fun indonesianNumberReplacements(text: String): Sequence<Pair<IntRange, String>> =

@@ -141,7 +141,7 @@ internal object OfflineSynth {
                 val model = OfflineCatalog.model(voice.model)
                 fun key(quality: Int, accelerated: Boolean): String {
                     val graph = if (accelerated) OfflineCatalog.acceleratedVector.sha256 else model.files.single().sha256
-                    return "$graph/${voice.id}/id/$quality/gain-v2/flow-v2/$pauseAfterMs"
+                    return "$graph/${voice.id}/id/$quality/gain-v2/flow-v3-word-cues/$pauseAfterMs"
                 }
                 if (OfflineModelStore.installed(context, model)) {
                     val accelerated = vectorOverride != null
@@ -172,10 +172,10 @@ internal object OfflineSynth {
                         check(pcm.samples.isNotEmpty() && pcm.sampleRate > 0)
                         if (rate == 0) rate = pcm.sampleRate
                         check(rate == pcm.sampleRate)
-                        cues += AudioCue(bytes * 500L / rate, range)
                         buffer.clear()
                         val gain = narrationGain(pcm.samples)
                         val audible = spokenPcmRange(pcm.samples, rate)
+                        cues += offlineWordCues(text, range, pcm.samples, audible, rate, bytes * 500L / rate)
                         for (frame in audible) {
                             val sample = pcm.samples[frame]
                             if (!buffer.hasRemaining()) {

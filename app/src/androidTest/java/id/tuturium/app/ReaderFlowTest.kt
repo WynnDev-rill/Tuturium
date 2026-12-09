@@ -1,11 +1,14 @@
 package id.tuturium.app
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.performScrollToNode
@@ -239,11 +242,11 @@ class ReaderFlowTest {
         compose.onNodeWithText("2/4").assertIsDisplayed()
         compose.onNodeWithContentDescription("Tutup pencarian").performClick()
         compose.onNodeWithContentDescription("Maju sekitar 10 detik").performClick()
-        compose.onNodeWithContentDescription("Simpan markah").performClick()
-        compose.waitUntil(15_000) {
-            compose.onAllNodes(hasContentDescription("Hapus markah")).fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithContentDescription("Hapus markah").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Opsi pembaca").performClick()
+        compose.onNodeWithText("Buat bookmark").performClick()
+        compose.onNodeWithContentDescription("Opsi pembaca").performClick()
+        compose.onNodeWithText("Hapus bookmark").assertIsDisplayed()
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         compose.onNodeWithContentDescription("Kembali ke pustaka").performClick()
         compose.waitUntil(15_000) { compose.onAllNodes(hasText(EXAMPLE)).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(EXAMPLE).assertIsDisplayed()
@@ -262,6 +265,60 @@ class ReaderFlowTest {
         compose.onNodeWithText("Pilih Supertonic F1").assertIsDisplayed()
         compose.onNodeWithContentDescription("Kembali ke pustaka suara").performClick()
         compose.onNodeWithText("Pustaka Suara").assertIsDisplayed()
+    }
+
+    @Test fun readerThemeChangesPdfAndTextWithoutLighteningToolbar() {
+        val context = compose.activity.applicationContext
+        val library = Library.get(context)
+        val book = library.add("Uji tema halaman", "PDF", ReadingDocument(listOf(
+            Section("Halaman 1", "Teks uji untuk warna halaman.")
+        )))
+        val file = java.io.File.createTempFile("theme-page-", ".pdf", context.cacheDir)
+        try {
+            val pdfDoc = android.graphics.pdf.PdfDocument()
+            try {
+                val page = pdfDoc.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(300, 440, 1).create())
+                page.canvas.drawColor(android.graphics.Color.WHITE)
+                page.canvas.drawText("Halaman uji", 30f, 36f, android.graphics.Paint())
+                pdfDoc.finishPage(page)
+                file.outputStream().use(pdfDoc::writeTo)
+            } finally {
+                pdfDoc.close()
+            }
+            library.saveOriginalPdf(book.id, file)
+            compose.onNodeWithText("Perpustakaan").performClick()
+            compose.waitUntil(15_000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(book.title).performClick()
+            val pdf = compose.onNodeWithContentDescription("Halaman PDF 1")
+            compose.waitUntil(15_000) { compose.onAllNodesWithContentDescription("Halaman PDF 1").fetchSemanticsNodes().isNotEmpty() }
+            val toolbar = compose.onNodeWithTag("reader-toolbar")
+            val textPage = compose.onNodeWithTag("reader-text-page")
+            fun level(node: androidx.compose.ui.test.SemanticsNodeInteraction): Float {
+                val pixels = node.captureToImage().toPixelMap()
+                return pixels[pixels.width / 25, pixels.height / 3].luminance()
+            }
+            compose.onNodeWithContentDescription("Opsi pembaca").performClick()
+            compose.onNodeWithText("Tampilan").performClick()
+            compose.onNodeWithText("Tema pemutar").assertDoesNotExist()
+            compose.onNodeWithText("Warna sorotan").assertIsDisplayed()
+            compose.onNodeWithText("Selesai").performClick()
+            if (compose.onAllNodesWithContentDescription("Ganti ke tema ebook gelap").fetchSemanticsNodes().isNotEmpty()) {
+                compose.onNodeWithContentDescription("Ganti ke tema ebook gelap").performClick()
+            }
+            assertTrue(level(pdf) < 0.2f)
+            compose.onNodeWithContentDescription("Ganti ke tema ebook terang").performClick()
+            assertTrue(level(pdf) > 0.8f)
+            assertTrue(level(toolbar) < 0.2f)
+            compose.onNodeWithText("Teks").performClick()
+            assertTrue(level(textPage) > 0.8f)
+            compose.onNodeWithContentDescription("Ganti ke tema ebook gelap").performClick()
+            assertTrue(level(textPage) < 0.2f)
+            assertTrue(level(toolbar) < 0.2f)
+        } finally {
+            file.delete()
+            library.delete(book.id)
+            library.deletePermanently(book.id)
+        }
     }
 
     @Test fun originalPdfScrollsVerticallyAndSwitchesToReadableText() {

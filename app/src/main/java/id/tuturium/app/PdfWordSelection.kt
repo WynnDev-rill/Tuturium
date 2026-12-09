@@ -14,18 +14,39 @@ private val pdfWordPattern = Regex("[\\p{L}\\p{N}\\p{M}]+")
 private fun pdfKey(word: String) = java.text.Normalizer.normalize(word, java.text.Normalizer.Form.NFKC)
     .lowercase(Locale.ROOT)
 
-/** Align the PDF text layer to the stored speech passages, retaining exact offsets.
- * Unmatched glyphs (e.g. different OCR) are not assigned a fabricated position. */
+/** Align the PDF text layer to the stored speech passages, retaining source offsets. */
 internal fun matchPdfWords(words: List<String>, passes: List<IndexedValue<Pass>>): List<WordSelection?> {
     val tokens = passes.flatMap { (index, pass) ->
         pdfWordPattern.findAll(pass.text).map { pdfKey(it.value) to WordSelection(index, it.range.first) }.toList()
     }
     var cursor = 0
-    return words.map { word ->
-        val key = pdfKey(word)
+    val keys = words.map(::pdfKey)
+    val indices = keys.map { key ->
         val match = (cursor until minOf(tokens.size, cursor + 12)).firstOrNull { tokens[it].first == key }
-        if (match == null) null else tokens[match].second.also { cursor = match + 1 }
+        if (match != null) cursor = match + 1
+        match
+    }.toMutableList()
+    // A single OCR typo between two exact adjacent anchors on the same passage
+    // can recover the real position without guessing at unmatched book content.
+    for (i in 1 until indices.lastIndex) {
+        if (indices[i] != null) continue
+        val before = indices[i - 1] ?: continue
+        val after = indices[i + 1] ?: continue
+        if (after != before + 2 || tokens[before].second.passIndex != tokens[after].second.passIndex) continue
+        if (closePdfToken(keys[i], tokens[before + 1].first)) indices[i] = before + 1
     }
+    return indices.map { it?.let { index -> tokens[index].second } }
+}
+
+private fun closePdfToken(actual: String, expected: String): Boolean {
+    if (minOf(actual.length, expected.length) < 4 ||
+        kotlin.math.abs(actual.length - expected.length) > 1 ||
+        !actual.all(Char::isLetter) || !expected.all(Char::isLetter)) return false
+    val short = if (actual.length <= expected.length) actual else expected
+    val long = if (actual.length <= expected.length) expected else actual
+    val mismatch = short.indices.firstOrNull { short[it] != long[it] } ?: short.length
+    if (short.length != long.length) return short.substring(mismatch) == long.substring(mismatch + 1)
+    return mismatch < short.length && short.substring(mismatch + 1) == long.substring(mismatch + 1)
 }
 
 internal data class PdfWordHit(val text: String, val left: Float, val top: Float,
@@ -136,4 +157,41 @@ internal fun pdfHighlightWords(hits: List<PdfWordHit>, passIndex: Int, range: In
         selection != null && selection.passIndex == passIndex &&
             (range == null || (selection.offset <= range.last &&
                 selection.offset + hit.text.length - 1 >= range.first))
+    }
+
+
+internal data class PdfHighlightBand(val left: Float, val top: Float, val right: Float, val bottom: Float)
+
+/** Join the usual word spaces within a visual line, not gutters or separate lines. */
+internal fun pdfHighlightBands(hits: List<PdfWordHit>): List<PdfHighlightBand> {
+    return buildList {
+        for (hit in hits) {
+            val current = lastOrNull()
+            val height = (hit.bottom - hit.top).coerceAtLeast(.002f)
+            val gap = current?.let { hit.left - it.right } ?: Float.POSITIVE_INFINITY
+            val overlap = current?.let { minOf(it.bottom, hit.bottom) - maxOf(it.top, hit.top) } ?: 0f
+            if (current != null && overlap >= minOf(height, current.bottom - current.top) * .45f &&
+                gap in (-height * .5f)..minOf(.025f, height * 1.65f)) {
+                this[lastIndex] = PdfHighlightBand(
+                    minOf(current.left, hit.left), minOf(current.top, hit.top),
+                    maxOf(current.right, hit.right), maxOf(current.bottom, hit.bottom),
+                )
+            } else {
+                add(PdfHighlightBand(hit.left, hit.top, hit.right, hit.bottom))
+            }
+        }
+    }
+}
+
+/** An unmapped glyph flanked by two words on the same line can be covered
+ * by the sentence band, but never becomes a spoken-word or touch target. */
+internal fun pdfSentenceHighlightHits(hits: List<PdfWordHit>, passIndex: Int): List<PdfWordHit> =
+    hits.filterIndexed { i, hit ->
+        if (hit.selection != null) return@filterIndexed hit.selection.passIndex == passIndex
+        val before = hits.getOrNull(i - 1) ?: return@filterIndexed false
+        val after = hits.getOrNull(i + 1) ?: return@filterIndexed false
+        val left = before.selection ?: return@filterIndexed false
+        val right = after.selection ?: return@filterIndexed false
+        left.passIndex == passIndex && right.passIndex == passIndex && left.offset < right.offset &&
+            pdfHighlightBands(listOf(before, hit, after)).size == 1
     }

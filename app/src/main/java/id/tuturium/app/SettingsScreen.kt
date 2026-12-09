@@ -54,11 +54,6 @@ fun SettingsScreen(model: TuturiumModel) {
         }
         item {
             SettingCard("Tampilan pembaca", {
-                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    listOf("system" to "Sistem", "light" to "Terang", "dark" to "Gelap").forEach { (value, text) ->
-                        FilterChip(model.theme == value, { model.changeTheme(value) }, { Text(text) })
-                    }
-                }
                 VoiceSlider("Ukuran teks", "${model.fontSize.toInt()} sp", model.fontSize, 16f..34f, model::changeFont)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {

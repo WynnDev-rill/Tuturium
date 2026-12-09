@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -113,10 +114,9 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
             else -> folder = folder?.let { FolderStore.parentOf(context, it) }
         }
     }
-    LazyColumn(Modifier.fillMaxSize().background(Color.Black),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 30.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
+    Column(Modifier.fillMaxSize().background(Color.Black).padding(horizontal = 16.dp)) {
+        // Keep the toolbar and filters outside the scrolling list.
+        Column(Modifier.padding(top = 18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 54.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 when {
@@ -235,8 +235,6 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
                     }
                 }
             }
-        }
-        item {
             Row(Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box {
@@ -281,7 +279,11 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
                 }
             }
         }
-        run {
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth().testTag("library-document-list"),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 30.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             if (filter in listOf("Buku", "Folder")) {
                 items(shownFolders, key = { "folder:$it" }) { name ->
                     Row(Modifier.fillMaxWidth().height(82.dp)

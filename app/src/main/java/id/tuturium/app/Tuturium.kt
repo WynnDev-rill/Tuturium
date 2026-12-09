@@ -12,7 +12,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -137,20 +136,19 @@ fun Tuturium(model: TuturiumModel) {
         }
     }
 
-    val dark = model.theme == "dark" || (model.theme == "system" && isSystemInDarkTheme())
-    LaunchedEffect(context, dark) {
+    LaunchedEffect(context) {
         (context as? Activity)?.window?.let { window ->
             // Avoid Android's grey contrast scrim blending into the black bottom bar.
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 window.isNavigationBarContrastEnforced = false
             }
             WindowCompat.getInsetsController(window, window.decorView).apply {
-                isAppearanceLightStatusBars = !dark
-                isAppearanceLightNavigationBars = !dark
+                isAppearanceLightStatusBars = false
+                isAppearanceLightNavigationBars = false
             }
         }
     }
-    TuturiumTheme(model.theme) {
+    TuturiumTheme {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = { SnackbarHost(snackbar) },
