@@ -3,7 +3,7 @@ package id.tuturium.app
 internal enum class TranslationEngine(val title: String, val nativeId: Int) {
     AUTO("Otomatis", -1),
     GPU("GPU Adreno (OpenCL)", 1),
-    NPU("NPU Hexagon (HTP)", 2),
+    NPU("NPU Hexagon (HVX)", 2),
     CPU("CPU", 0);
 
     fun candidates(): List<TranslationEngine> = when (this) {

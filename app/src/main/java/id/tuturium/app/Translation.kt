@@ -522,9 +522,12 @@ internal class Translation private constructor(private val context: Context) {
                             job.ensureActive()
                             if (activeEngine == TranslationEngine.CPU) throw error
                             val failed = activeEngine
+                            val reason = error.message ?: "Inferensi gagal."
+                            android.util.Log.w("TuturiumTranslate",
+                                "engine=$failed tokens=${NativeTranslation.generatedTokens()} reason=$reason")
                             failedEngines += failed
                             closeEngine()
-                            openEngine(setting, workers, ticket, job, "${failed.title} gagal menjalankan inferensi.")
+                            openEngine(setting, workers, ticket, job, "${failed.title}: $reason")
                             translate(input.text, prefix, workers, ticket)
                         }
                     } catch (error: IllegalStateException) {

@@ -1,3 +1,8 @@
+## Tuturium 1.3.40
+
+- Mesin NPU Hexagon memakai HVX untuk menghindari jalur HMX yang dilaporkan menghasilkan keluaran rusak pada Snapdragon 8s Gen 3.
+- Jika NPU mencapai batas token sebelum blok selesai, Tuturium menerjemahkan ulang blok yang sama di CPU dan menampilkan alasannya.
+
 ## Tuturium 1.3.39
 
 - Pilih CPU, GPU Adreno OpenCL, NPU Hexagon HTP, atau Otomatis di menu Terjemahan. Akselerasi bergantung pada driver dan RAM yang tersedia. CPU tetap menjadi pilihan awal.
