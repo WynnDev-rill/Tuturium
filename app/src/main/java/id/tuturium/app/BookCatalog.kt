@@ -502,6 +502,28 @@ private fun parseStandardWeb(input: String, base: String): BookCatalogPage {
     return BookCatalogPage(listOfNotNull(book))
 }
 
+// Normalize known book subjects for discovery without inventing unsupported categories.
+internal fun bookGenreLabel(raw: String): String {
+    val title = raw.trim()
+    val leaf = title.substringAfterLast(" > ").substringBefore(" -- ").trim()
+    return when (leaf.lowercase(Locale.ROOT)) {
+        "ai", "artificial intelligence", "kecerdasan buatan", "intelligence artificielle" -> "Kecerdasan Buatan (AI)"
+        "history", "sejarah", "histoire", "historia", "historia universal" -> "Sejarah"
+        "biology", "biologi", "biologie", "biología" -> "Biologi"
+        "fiction", "fiksi", "ficción" -> "Fiksi"
+        "science fiction", "fiksi ilmiah", "science-fiction", "ciencia ficción" -> "Fiksi Ilmiah"
+        "fantasy", "fantasi", "fantasía", "fantastique" -> "Fantasi"
+        "biography", "biografi", "biographie", "biografía" -> "Biografi"
+        "technology", "teknologi", "technologie", "tecnología" -> "Teknologi"
+        "philosophy", "filsafat", "philosophie", "filosofía" -> "Filsafat"
+        "science", "sains", "ciencia", "sciences" -> "Sains"
+        "poetry", "puisi", "poésie", "poesía" -> "Puisi"
+        "adventure", "petualangan", "aventure", "aventura" -> "Petualangan"
+        "romance", "romansa", "romántica" -> "Romansa"
+        else -> title
+    }
+}
+
 internal fun BookCatalogEntry.matches(query: String, category: String?): Boolean {
     if (category != null && category !in categories) return false
     val searchable = foldBookSearch("$title $authors")
