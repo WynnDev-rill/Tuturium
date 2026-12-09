@@ -91,8 +91,9 @@ class BookCatalogTest {
     }
 
     @Test fun builtInConnectorsSearchSourceServersAndShipNoCatalogAssets() {
-        val gutenberg = builtInBookSources.first()
-        val standard = builtInBookSources.last()
+        val gutenberg = builtInBookSources.single { it.id == "gutenberg" }
+        val standard = builtInBookSources.single { it.id == "standard" }
+        assertEquals(8, builtInBookSources.map { it.id }.distinct().size)
         assertEquals("gutenberg", gutenberg.id)
         assertEquals("standard", standard.id)
         assertEquals("https://www.gutenberg.org/ebooks/search.opds/?query=Three+Kingdoms&filetype=epub.images",
