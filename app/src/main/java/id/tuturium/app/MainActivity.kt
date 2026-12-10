@@ -648,7 +648,7 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
     private val coverRevisions = androidx.compose.runtime.mutableStateMapOf<String, Int>()
     private val savingCovers = mutableSetOf<String>()
 
-    internal fun coverRevision(id: String): Int = coverRevisions[id] ?: 0
+    internal fun coverRevision(id: String): Int = (coverRevisions[id] ?: 0) + cloudRestoreRevision
 
     internal fun changeCover(id: String, image: Uri?) {
         if (!savingCovers.add(id)) return
@@ -663,7 +663,7 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
                             bitmap?.recycle()
                         }
                     }
-                    coverRevisions[id] = coverRevision(id) + 1
+                    coverRevisions[id] = (coverRevisions[id] ?: 0) + 1
                     status = if (image == null) "Sampul dihapus." else "Sampul disimpan di perangkat."
                 }
             } finally {
