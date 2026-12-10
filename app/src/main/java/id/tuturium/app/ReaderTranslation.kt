@@ -1,6 +1,8 @@
 package id.tuturium.app
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
@@ -48,6 +50,7 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
     val model by translator.model.state.collectAsStateWithLifecycle()
     val files by translator.localModels.files.collectAsStateWithLifecycle()
     val selected by translator.localModels.selected.collectAsStateWithLifecycle()
+    val selectedVox = files.any { it.id == selected && it.profile == GgufProfile.VOXNEXUS }
     val importing by translator.localModels.busy.collectAsStateWithLifecycle()
     val importError by translator.localModels.error.collectAsStateWithLifecycle()
     val engine by translator.engine.collectAsStateWithLifecycle()
@@ -56,6 +59,10 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(translator.localModels::add)
     }
+    val voxPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { translator.localModels.add(it, GgufProfile.VOXNEXUS) }
+    }
+    var voxLinkError by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val source = settings.sourceOverride
     val target = settings.target
@@ -175,6 +182,25 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
                     Text("Memeriksa file GGUF…")
                 }
                 importError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (files.none { it.profile == GgufProfile.VOXNEXUS }) {
+                    Text("VoxNexus-MT 0.6B", style = MaterialTheme.typography.titleMedium)
+                    Text("Q4_0 · sekitar 363 MB · CPU ARM64", style = MaterialTheme.typography.bodySmall,
+                        color = SpeechifyMuted)
+                    Text("Masuk ke Hugging Face dan setujui lisensi untuk mengunduh model.",
+                        style = MaterialTheme.typography.bodySmall)
+                    Row {
+                        TextButton(onClick = {
+                            voxLinkError = runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(
+                                    "https://huggingface.co/voxnexusai/VoxNexus-MT-0.6B-GGUF/blob/e5c0ab2c6e19fe5964a72e528474d7a5d388b95d/VoxNexus-MT-0.6B-Q4_0.gguf")))
+                            }.isFailure
+                        }) { Text("Unduh di Hugging Face") }
+                        TextButton(onClick = { voxPicker.launch(arrayOf("*/*")) }, enabled = !importing) {
+                            Text("Pasang file")
+                        }
+                    }
+                    if (voxLinkError) Text("Halaman Hugging Face tidak dapat dibuka.", color = MaterialTheme.colorScheme.error)
+                }
                 files.forEach { item ->
                     ListItem(headlineContent = { Text(item.name) },
                         supportingContent = {
@@ -231,10 +257,11 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
                     style = MaterialTheme.typography.bodySmall, color = SpeechifyMuted)
                 if (selected != null) TextButton(onClick = { selectModel(null) }) { Text("Pilih TranslateGemma bawaan") }
                 else Text("Model bawaan aktif", style = MaterialTheme.typography.bodySmall, color = SpeechifyMuted)
-                if (selected != LocalTranslationModels.ML_KIT) ListItem(headlineContent = { Text("Mesin inferensi") },
+                if (selectedVox) Text("Mesin inferensi · CPU VoxNexus", style = MaterialTheme.typography.bodySmall)
+                if (selected != LocalTranslationModels.ML_KIT && !selectedVox) ListItem(headlineContent = { Text("Mesin inferensi") },
                     supportingContent = { Text(engine.title) },
                     modifier = Modifier.clickable { chooseEngine = true })
-                engineStatus?.takeIf { selected != LocalTranslationModels.ML_KIT }?.let { status ->
+                engineStatus?.takeIf { selected != LocalTranslationModels.ML_KIT && !selectedVox }?.let { status ->
                     val speed = status.tokensPerSecond?.let { String.format(Locale.getDefault(), "%.1f token/dtk", it) }
                     val timing = listOfNotNull("Muat ${status.loadMs} ms",
                         status.prefillMs?.let { "Prompt $it ms" }, speed).joinToString(" · ")

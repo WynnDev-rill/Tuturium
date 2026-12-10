@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.22)
+project(tuturium_vox_runtime LANGUAGES C CXX)
+
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
+set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+set(GGML_LLAMAFILE OFF CACHE BOOL "" FORCE)
+foreach(flag COMMON TESTS EXAMPLES TOOLS SERVER APP OPENSSL)
+    set(LLAMA_BUILD_${flag} OFF CACHE BOOL "" FORCE)
+endforeach()
+set(LLAMA_OPENSSL OFF CACHE BOOL "" FORCE)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+# Archive output path is passed by the parent project.
+add_subdirectory("${VOX_SOURCE}" upstream EXCLUDE_FROM_ALL)
+add_subdirectory("${VOX_SOURCE}/tools/voxnexus-mt" vox EXCLUDE_FROM_ALL)
