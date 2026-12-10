@@ -291,7 +291,12 @@ class LibraryV2FlowTest {
             compose.onNodeWithText("Perpustakaan").performClick()
             compose.waitUntil(15_000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithContentDescription("Opsi ${book.title}").performClick()
-            compose.onNodeWithText("Tambahkan sampul").performScrollTo().assertIsDisplayed()
+            val coverAction = compose.onNodeWithText("Tambahkan sampul").assertIsDisplayed()
+            val pin = compose.onNodeWithText("Sematkan di atas").assertIsDisplayed()
+            val later = compose.onNodeWithText("Baca nanti").assertIsDisplayed()
+            val coverY = coverAction.fetchSemanticsNode().boundsInRoot.top
+            org.junit.Assert.assertTrue(pin.fetchSemanticsNode().boundsInRoot.top < coverY &&
+                coverY < later.fetchSemanticsNode().boundsInRoot.top)
             androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
             compose.runOnIdle {
                 androidx.lifecycle.ViewModelProvider(context)[TuturiumModel::class.java]
