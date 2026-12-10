@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,7 +47,9 @@ fun Tuturium(model: TuturiumModel) {
     val playbackError by playbackErrors.collectAsStateWithLifecycle(null)
     var tab by rememberSaveable { mutableStateOf("home") }
     var showAddSheet by remember { mutableStateOf(false) }
-    var libraryFolder by remember { mutableStateOf<String?>(null) }
+    var libraryFolder by rememberSaveable { mutableStateOf<String?>(null) }
+    val libraryState = rememberSaveableStateHolder()
+    var revealFolderRevision by rememberSaveable { mutableIntStateOf(0) }
     var addFolderTarget by remember { mutableStateOf<String?>(null) }
     var showCreateFolder by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
@@ -195,13 +198,24 @@ fun Tuturium(model: TuturiumModel) {
                     }
                     "home" -> ModernHome(model,
                         openProfile = { tab = "profile" },
-                        openBook = { model.open(it.id) },
+                        openBook = { book ->
+                            model.open(book.id) {
+                                FolderStore.folderOf(context, book.id)?.let { folder ->
+                                    libraryFolder = folder
+                                    revealFolderRevision++
+                                    tab = "library"
+                                }
+                            }
+                        },
                         onFile = openFile, onScan = scan, onLink = link,
                         onPaste = paste, onDictation = dictate, onAdd = { showAdd(null) })
                     "library" -> {
                         val playback by ReadingService.chromeState.collectAsStateWithLifecycle(Playback())
-                        LibraryV2(model, playback, onAdd = { showAdd(it) }, folderRefresh = folderRefresh,
-                            onFolderChanged = { libraryFolder = it })
+                        libraryState.SaveableStateProvider("library") {
+                            LibraryV2(model, playback, onAdd = { showAdd(it) }, folderRefresh = folderRefresh,
+                                folder = libraryFolder, onFolderChanged = { libraryFolder = it },
+                                revealFolderRevision = revealFolderRevision, active = screen == target)
+                        }
                     }
                     "profile" -> ModernProfile(
                         onBack = { tab = "home" },
