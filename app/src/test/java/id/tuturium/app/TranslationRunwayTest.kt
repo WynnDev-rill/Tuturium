@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TranslationRunwayTest {
+    @Test fun translatedAudioReserveRisesWithPreparationCostAndStaysBounded() {
+        val reserve = TranslatedAudioReserve()
+        assertEquals(12_000L, reserve.startMs())
+        assertEquals(22_000L, reserve.refillMs())
+
+        reserve.prepared(20_000)
+        assertEquals(30_000L, reserve.startMs())
+        assertEquals(50_000L, reserve.refillMs())
+
+        reserve.prepared(180_000)
+        assertEquals(40_000L, reserve.startMs())
+        assertEquals(65_000L, reserve.refillMs())
+    }
+
     @Test fun fasterPlaybackRaisesTheBoundedReserve() {
         assertEquals(2, translationLookaheadPages(1f))
         assertEquals(3, translationLookaheadPages(2f))

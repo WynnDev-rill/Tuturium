@@ -1,3 +1,8 @@
+## Tuturium 1.3.41
+
+- Saat terjemahan dibacakan dengan Supertonic, pemutar mengisi cadangan audio sebelum mulai atau lanjut setelah jeda. Pengisian berikutnya mengikuti durasi audio siap putar dan waktu menyiapkan blok.
+- Pencadangan terjemahan tambahan menunggu cadangan audio menipis dan suhu mereda. Model terjemahan, suara, dan pengaturan sintesis tetap sama.
+
 ## Tuturium 1.3.40
 
 - Mesin NPU Hexagon memakai HVX untuk menghindari jalur HMX yang dilaporkan menghasilkan keluaran rusak pada Snapdragon 8s Gen 3.

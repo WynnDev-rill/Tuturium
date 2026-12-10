@@ -235,7 +235,7 @@ internal class Translation private constructor(private val context: Context) {
                 val range = paging.ranges[number] ?: return
                 val sourceLength = range.sumOf { document.passes[it].text.length }
                 if (shouldPrefetchTranslation(runwayMs, inferenceMsPerChar, sourceLength, ahead))
-                    prefetch(request, document, paging)
+                    prefetch(request, document, paging, forAudio = true)
                 return
             }
             runwayMs += ready.blocks.sumOf { countDocumentWords(it.text) } * millisPerWord
@@ -243,7 +243,9 @@ internal class Translation private constructor(private val context: Context) {
         }
     }
 
-    fun prefetch(request: TranslationRequest, document: ReadingDocument, paging: TranslationPages) {
+    fun prefetch(request: TranslationRequest, document: ReadingDocument, paging: TranslationPages,
+        forAudio: Boolean = false) {
+        if (!forAudio && audioRequest != null) return
         if (hot() || loading?.job?.isActive == true || pages[request]?.complete == true ||
             loading?.takeIf { it.request == request }?.progress?.value?.error != null) return
         submit(request, document, paging, true)

@@ -845,14 +845,12 @@ class ReadingService : Service() {
                     if (activeTranslation == null) persist(current.index, range.first)
                     else {
                         translator.checkpoint(activeTranslation, current.index, translationOffset)
-                        prefetchTranslation()
                     }
                 }
             },
             onRendering = { rendering ->
                 current = current.copy(playing = rendering, loading = !rendering)
                 publish()
-                if (rendering) monitorTranslationRunway()
             },
             onDone = {
                 offlineSession = null
@@ -862,7 +860,15 @@ class ReadingService : Service() {
                 fail(if (error is TranslationUnavailable) error.message.orEmpty()
                     else "Suara Supertonic gagal: " + error.message.orEmpty())
             },
-            nextTranslatedPass = nextTranslatedPass
+            nextTranslatedPass = nextTranslatedPass,
+            onTranslationLookahead = { pass, readyMs, rate ->
+                val upcoming = pass.translation
+                val pages = translationPaging
+                if (upcoming != null && pages != null) {
+                    val wordMs = ReadingPace.millisPerWord(this, paceProfile) / rate
+                    translator.prefetchForAudio(upcoming, document, pages, readyMs, wordMs, rate)
+                }
+            }
         )
     }
 
