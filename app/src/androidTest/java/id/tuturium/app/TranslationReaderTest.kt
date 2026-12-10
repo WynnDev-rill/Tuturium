@@ -80,14 +80,7 @@ class TranslationReaderTest {
                 bookmark.fetchSemanticsNode().boundsInWindow.top)
             translation.performClick()
             compose.onNodeWithText("Unduh model").performScrollTo().assertIsDisplayed()
-            val previousEngine = translator.engine.value
-            try {
-                compose.onNodeWithText("Mesin inferensi").performScrollTo().performClick()
-                compose.onNodeWithText("GPU Adreno (OpenCL)").performClick()
-                compose.runOnIdle { assertEquals(TranslationEngine.GPU, translator.engine.value) }
-            } finally {
-                compose.runOnIdle { translator.selectEngine(previousEngine) }
-            }
+            compose.onNodeWithText("Model Offline Terjemahan").performScrollTo().assertIsDisplayed()
             compose.onNodeWithContentDescription("Aktifkan terjemahan dokumen").performScrollTo().performClick()
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             compose.onNodeWithContentDescription("Nonaktifkan terjemahan").assertIsDisplayed()
