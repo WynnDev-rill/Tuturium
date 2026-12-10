@@ -234,6 +234,93 @@ class LibraryV2FlowTest {
         }
     }
 
+    @Test fun closingReaderRestoresNestedFolderAndReadingPosition() {
+        val context = compose.activity
+        val library = Library.get(context)
+        val nested = "$folderName subfolder"
+        val book = library.add("Dokumen di dalam subfolder", "TXT",
+            ReadingDocument(listOf(Section("Bab", "Kalimat pertama. Kalimat kedua. Kalimat terakhir."))))
+        try {
+            FolderStore.add(context, folderName)
+            FolderStore.add(context, nested, folderName)
+            FolderStore.assign(context, book.id, nested)
+            library.position(book.id, 1, 4)
+            compose.onNodeWithText("Perpustakaan").performClick()
+            compose.onNodeWithText(folderName).performClick()
+            compose.onNodeWithText(nested).performClick()
+            compose.onNodeWithText(book.title).performClick()
+            compose.waitUntil(15_000) {
+                compose.onAllNodesWithContentDescription("Kembali ke pustaka").fetchSemanticsNodes().size == 1
+            }
+            compose.onNodeWithContentDescription("Kembali ke pustaka").performClick()
+            compose.waitUntil(15_000) {
+                compose.onAllNodesWithContentDescription("Opsi ${book.title}").fetchSemanticsNodes().size == 1
+            }
+            compose.onNodeWithText(nested).assertIsDisplayed()
+            compose.onNodeWithText(book.title).assertIsDisplayed()
+            org.junit.Assert.assertEquals(1, library.book(book.id)?.position)
+            org.junit.Assert.assertEquals(4, library.book(book.id)?.wordOffset)
+            compose.onNodeWithText("Beranda").performClick()
+            compose.onNodeWithText(book.title).performClick()
+            compose.waitUntil(15_000) {
+                compose.onAllNodesWithContentDescription("Kembali ke pustaka").fetchSemanticsNodes().size == 1
+            }
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            compose.waitUntil(15_000) {
+                compose.onAllNodesWithContentDescription("Opsi ${book.title}").fetchSemanticsNodes().size == 1
+            }
+            compose.onNodeWithText(nested).assertIsDisplayed()
+        } finally {
+            FolderStore.remove(context, nested)
+            library.delete(book.id)
+            library.deletePermanently(book.id)
+        }
+    }
+
+    @Test fun customCoverKeepsPdfBadgeAndCanBeRemovedWithoutChangingDocument() {
+        val context = compose.activity
+        val library = Library.get(context)
+        val book = library.add("Dokumen dengan sampul uji", "PDF",
+            ReadingDocument(listOf(Section("Bab", "Isi asli tetap ada."))))
+        val image = java.io.File.createTempFile("cover", ".png", context.cacheDir)
+        try {
+            val bitmap = android.graphics.Bitmap.createBitmap(800, 1000, android.graphics.Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(android.graphics.Color.MAGENTA)
+            image.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            bitmap.recycle()
+            compose.onNodeWithText("Perpustakaan").performClick()
+            compose.waitUntil(15_000) { compose.onAllNodesWithText(book.title).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("Opsi ${book.title}").performClick()
+            compose.onNodeWithText("Tambahkan sampul").performScrollTo().assertIsDisplayed()
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            compose.runOnIdle {
+                androidx.lifecycle.ViewModelProvider(context)[TuturiumModel::class.java]
+                    .changeCover(book.id, android.net.Uri.fromFile(image))
+            }
+            val coverTag = "custom-book-cover:${book.id}"
+            compose.waitUntil(15_000) {
+                compose.onAllNodesWithTag(coverTag, useUnmergedTree = true).fetchSemanticsNodes().size == 1
+            }
+            compose.onNodeWithText("PDF", useUnmergedTree = true).assertIsDisplayed()
+            val stored = checkNotNull(BookCovers.read(context, book.id))
+            org.junit.Assert.assertEquals(480, stored.height)
+            stored.recycle()
+            compose.onNodeWithContentDescription("Opsi ${book.title}").performClick()
+            compose.onNodeWithText("Ganti sampul").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Hapus sampul").performScrollTo().performClick()
+            compose.waitUntil(15_000) { BookCovers.read(context, book.id) == null }
+            compose.waitUntil(15_000) {
+                compose.onAllNodesWithTag(coverTag, useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
+            }
+            compose.onNodeWithText("PDF", useUnmergedTree = true).assertIsDisplayed()
+            org.junit.Assert.assertEquals("Isi asli tetap ada.", library.document(book.id).sections.single().text)
+        } finally {
+            image.delete()
+            library.delete(book.id)
+            library.deletePermanently(book.id)
+        }
+    }
+
     @Test fun guestStartsWithoutGoogleAndSignInIsOptionalInProfile() {
         compose.onNodeWithText("Beranda").assertIsDisplayed()
         compose.onNodeWithContentDescription("Buka profil").performClick()
