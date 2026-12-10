@@ -7,6 +7,8 @@ import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
+import java.io.FileInputStream
+import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,12 +21,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal enum class GgufProfile(val title: String) {
-    TRANSLATEGEMMA("TranslateGemma"), HUNYUAN("Tencent HY-MT"), INSTRUCT("Model instruksi")
+    TRANSLATEGEMMA("TranslateGemma"), HUNYUAN("Tencent HY-MT"), INSTRUCT("Model instruksi"),
+    VOXNEXUS("VoxNexus-MT")
 }
 
 internal fun translationProfile(architecture: String, identity: String, chatSupported: Boolean): GgufProfile? {
     val name = identity.lowercase().filter(Char::isLetterOrDigit)
     return when {
+        architecture == "t5gemma2" && "voxnexusmt" in name -> GgufProfile.VOXNEXUS
         architecture == "gemma3" && "translategemma" in name -> GgufProfile.TRANSLATEGEMMA
         !chatSupported -> null
         architecture in setOf("hunyuan-dense", "hunyuan-moe", "llama", "qwen2") &&
@@ -51,7 +55,7 @@ internal class LocalTranslationModels(private val context: Context, private val 
     private val errorMutable = MutableStateFlow<String?>(null)
     val error = errorMutable.asStateFlow()
 
-    fun add(uri: Uri) {
+    fun add(uri: Uri, requiredProfile: GgufProfile? = null) {
         if (busyMutable.value || files.value.any { it.uri == uri }) return
         errorMutable.value = null
         busyMutable.value = true
@@ -66,8 +70,15 @@ internal class LocalTranslationModels(private val context: Context, private val 
                             throw TranslationUnavailable("Simpan file GGUF secara lokal, lalu pilih dari penyimpanan HP.")
                         val metadata = NativeTranslation.inspectGguf("/proc/self/fd/${descriptor.fd}")
                             ?: throw TranslationUnavailable("File GGUF tidak valid atau terbagi ke beberapa file.")
-                        val profile = translationProfile(metadata[0], metadata[1], metadata[2] == "1")
+                        val profile = if (requiredProfile == GgufProfile.VOXNEXUS) {
+                            if (metadata[0] != "t5gemma2" || stat.st_size != VOX_BYTES ||
+                                sha256(descriptor) != VOX_SHA256)
+                                throw TranslationUnavailable("File tidak cocok dengan VoxNexus-MT 0.6B Q4_0 resmi. Periksa unduhan.")
+                            GgufProfile.VOXNEXUS
+                        } else translationProfile(metadata[0], metadata[1], metadata[2] == "1")
                             ?: throw TranslationUnavailable("Model GGUF ini belum didukung untuk terjemahan.")
+                        if (requiredProfile != null && profile != requiredProfile)
+                            throw TranslationUnavailable("Pilih file ${requiredProfile.title} dari halaman model resmi.")
                         val original = LocalGguf(UUID.randomUUID().toString(), uri, name, profile, stat.st_size, stat.st_mtime)
                         resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         original
@@ -125,6 +136,19 @@ internal class LocalTranslationModels(private val context: Context, private val 
         }
     }.getOrDefault(emptyList())
 
+    private fun sha256(descriptor: ParcelFileDescriptor): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream("/proc/self/fd/${descriptor.fd}").use { input ->
+            val buffer = ByteArray(256 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
     private fun save(value: List<LocalGguf>) {
         val array = JSONArray()
         value.forEach { item ->
@@ -137,5 +161,8 @@ internal class LocalTranslationModels(private val context: Context, private val 
 
     companion object {
         const val ML_KIT = "ml-kit"
+        // Author's pinned file and digest in tools/voxnexus-mt/mobile-bench/models.json.
+        private const val VOX_BYTES = 362_850_848L
+        private const val VOX_SHA256 = "8e5bb02399d158d5d4ddf0f9a705115b60d8c2af4f301de43d2bcea7e2b9cd97"
     }
 }

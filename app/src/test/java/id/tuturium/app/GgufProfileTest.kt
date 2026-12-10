@@ -10,6 +10,8 @@ class GgufProfileTest {
         assertEquals(GgufProfile.HUNYUAN, translationProfile("hunyuan-dense", "HY-MT1.5-1.8B", true))
         assertEquals(GgufProfile.INSTRUCT, translationProfile("nemotron_h", "NVIDIA Nemotron Nano", true))
         assertEquals(GgufProfile.INSTRUCT, translationProfile("qwen3", "Qwen3 Instruct", true))
+        assertEquals(GgufProfile.VOXNEXUS, translationProfile("t5gemma2", "VoxNexus-MT-0.6B", false))
+        assertNull(translationProfile("t5gemma2", "T5Gemma 2 Base", false))
     }
 
     @Test fun rejectUnknownArchitecturesAndUnsupportedTemplates() {

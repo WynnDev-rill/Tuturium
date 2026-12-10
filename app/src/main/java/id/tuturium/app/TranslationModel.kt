@@ -38,6 +38,16 @@ internal object NativeTranslation {
         threads: Int, ticket: Long): ByteArray?
 }
 
+internal object NativeVox {
+    init { System.loadLibrary("tuturium_vox") }
+    external fun open(path: String, threads: Int): Long
+    external fun close(handle: Long)
+    external fun epoch(): Long
+    external fun cancel()
+    external fun generatedTokens(): Int
+    external fun translate(handle: Long, input: ByteArray, from: ByteArray, to: ByteArray, ticket: Long): ByteArray?
+}
+
 internal const val TRANSLATION_MODEL_BYTES = 2_377_945_152L
 private const val MODEL_REPO = "bullerwins/translategemma-4b-it-GGUF"
 private const val MODEL_FILE = "translategemma-4b-it-Q4_K_S.gguf"

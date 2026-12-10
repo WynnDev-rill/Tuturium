@@ -59,7 +59,11 @@ internal class Translation private constructor(private val context: Context) {
         engineMutable.value = value
     }
 
-    fun generatedTokens(): Int? = if (nativeActive) runCatching { NativeTranslation.generatedTokens() }.getOrNull() else null
+    fun generatedTokens(): Int? = when {
+        voxActive -> NativeVox.generatedTokens()
+        nativeActive -> runCatching { NativeTranslation.generatedTokens() }.getOrNull()
+        else -> null
+    }
 
     val languages: Map<String, String> by lazy {
         context.assets.open("translation/languages.tsv").bufferedReader().useLines { lines ->
@@ -74,6 +78,8 @@ internal class Translation private constructor(private val context: Context) {
     private var loading: Work? = null
     private var idle: Job? = null
     private var handle = 0L
+    private var voxHandle = 0L
+    @Volatile private var voxActive = false
     private var loadedModel: String? = null
     private var engineSetting: TranslationEngine? = null
     private var activeEngine = TranslationEngine.CPU
@@ -272,6 +278,7 @@ internal class Translation private constructor(private val context: Context) {
         if (loading?.job?.isActive == true) {
             loading?.job?.cancel()
             if (nativeActive) NativeTranslation.cancel()
+            if (voxActive) NativeVox.cancel()
         }
         loading = null
         workingMutable.value = null
@@ -330,7 +337,9 @@ internal class Translation private constructor(private val context: Context) {
 
     private fun closeEngine() {
         if (handle != 0L) NativeTranslation.close(handle)
+        if (voxHandle != 0L) NativeVox.close(voxHandle)
         handle = 0
+        voxHandle = 0
         loadedModel = null
     }
 
@@ -483,6 +492,37 @@ internal class Translation private constructor(private val context: Context) {
                         checkedMlKit = true
                     }
                     mlKit.translate(input.text, from, to)
+                } else if (imported?.profile == GgufProfile.VOXNEXUS) {
+                    val start = SystemClock.elapsedRealtime()
+                    try {
+                        val ticket = NativeVox.epoch()
+                        voxActive = true
+                        job.ensureActive()
+                        if (voxHandle == 0L || loadedModel != imported.id) {
+                            closeEngine()
+                            val memory = memoryInfo()
+                            if (memory.lowMemory || memory.availMem < imported.bytes + 400_000_000L)
+                                throw TranslationUnavailable("RAM tersedia belum cukup untuk memuat VoxNexus.")
+                            localModels.open(imported).use { descriptor ->
+                                val threads = if (hot()) 1 else minOf(3, Runtime.getRuntime().availableProcessors())
+                                voxHandle = NativeVox.open("/proc/self/fd/${descriptor.fd}", threads)
+                            }
+                            if (voxHandle == 0L) throw TranslationUnavailable("VoxNexus tidak dapat memuat model.")
+                            loadedModel = imported.id
+                            inferenceMsPerChar = null
+                        }
+                        val translated = translateVox(input.text, from.toByteArray(), to.toByteArray(), ticket)
+                        val sample = (SystemClock.elapsedRealtime() - start).toDouble() / input.text.length.coerceAtLeast(1)
+                        inferenceMsPerChar = inferenceMsPerChar?.let { it * .7 + sample * .3 } ?: sample
+                        translated
+                    } catch (_: LinkageError) {
+                        throw TranslationUnavailable("Runtime VoxNexus memerlukan perangkat Android ARM64.")
+                    } catch (failure: IllegalStateException) {
+                        job.ensureActive()
+                        throw TranslationUnavailable(failure.message ?: "Inferensi VoxNexus gagal.")
+                    } finally {
+                        voxActive = false
+                    }
                 } else {
                     if (digest == null) throw TranslationUnavailable(if (selected == null)
                         "Unduh model TranslateGemma atau pilih model terjemahan lain."
@@ -500,7 +540,7 @@ internal class Translation private constructor(private val context: Context) {
                     job.ensureActive()
                     val workers = if (hot()) 1 else minOf(3, Runtime.getRuntime().availableProcessors())
                     val setting = engineMutable.value
-                    if (handle != 0L && (engineSetting != setting || loadedModel != digest)) closeEngine()
+                    if (voxHandle != 0L || (handle != 0L && (engineSetting != setting || loadedModel != digest))) closeEngine()
                     if (handle == 0L) openEngine(setting, workers, ticket, job, digest, imported)
                     val (prefix, ending) = promptParts ?: modelPrompt(imported?.profile, from, to).also { promptParts = it }
                     val start = SystemClock.elapsedRealtime()
@@ -551,6 +591,16 @@ internal class Translation private constructor(private val context: Context) {
         } finally {
             nativeActive = false
         }
+    }
+
+    private fun translateVox(text: String, from: ByteArray, to: ByteArray, ticket: Long): String {
+        val output = NativeVox.translate(voxHandle, text.trim().toByteArray(), from, to, ticket)
+        if (output != null) return output.decodeToString(throwOnInvalidSequence = true).trim().ifBlank {
+            throw TranslationUnavailable("VoxNexus menghasilkan terjemahan kosong.")
+        }
+        val (left, right) = splitTranslationText(text)
+            ?: throw TranslationUnavailable("Bagian ini melebihi kapasitas VoxNexus.")
+        return translateVox(left, from, to, ticket) + " " + translateVox(right, from, to, ticket)
     }
 
     private fun translate(text: String, prefix: ByteArray, ending: ByteArray, workers: Int, ticket: Long): String {

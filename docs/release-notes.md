@@ -1,3 +1,7 @@
+## Tuturium 1.3.44
+
+- Tambahkan opsi VoxNexus-MT 0.6B Q4_0. Tautan unduh membuka halaman Hugging Face resmi untuk login dan persetujuan lisensi. Setelah file dipasang, terjemahan berjalan offline lewat CPU ARM64.
+
 ## Tuturium 1.3.43
 
 - Tambahkan GGUF dari penyimpanan lewat tombol + di panel Terjemahan. Pilih model secara manual atau lepaskan aksesnya dengan ×.
