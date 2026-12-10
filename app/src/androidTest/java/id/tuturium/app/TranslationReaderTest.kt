@@ -3,6 +3,7 @@ package id.tuturium.app
 import android.view.KeyEvent
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -92,11 +93,16 @@ class TranslationReaderTest {
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             compose.onNodeWithContentDescription("Nonaktifkan terjemahan").assertIsDisplayed()
             compose.waitUntil(30_000) {
-                compose.onAllNodesWithText(second).fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodesWithContentDescription("Halaman PDF 2").fetchSemanticsNodes().isNotEmpty()
             }
+            compose.onNodeWithContentDescription("Halaman PDF 2").assertIsDisplayed()
+            compose.onNodeWithText(second).assertDoesNotExist()
             compose.onNodeWithText("Teks").performClick()
             waitForText("Terjemahan · Halaman 2")
             compose.onNodeWithText(second).assertIsDisplayed()
+            compose.onNodeWithText("PDF").performClick()
+            compose.onNodeWithContentDescription("Dokumen PDF").assertIsDisplayed()
+            compose.onNodeWithText(second).assertDoesNotExist()
             assertEquals(1, library.book(book.id)?.position)
             assertNull(translator.model.state.value.digest)
         } finally {
