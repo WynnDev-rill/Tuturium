@@ -1,3 +1,8 @@
+## Tuturium 1.3.43
+
+- Tambahkan GGUF dari penyimpanan lewat tombol + di panel Terjemahan. Pilih model secara manual atau lepaskan aksesnya dengan ×.
+- Kenali TranslateGemma, Tencent HY-MT, dan model instruksi yang memakai arsitektur serta template yang kompatibel. ML Kit tersedia melalui paket bahasa terpisah.
+
 ## Tuturium 1.3.42
 
 - Saat terjemahan dibacakan dengan Supertonic, pemutar mengisi cadangan audio sebelum mulai atau lanjut setelah jeda. Pengisian berikutnya mengikuti durasi audio siap putar dan waktu menyiapkan blok.

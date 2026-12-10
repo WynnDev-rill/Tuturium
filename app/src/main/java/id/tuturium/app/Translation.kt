@@ -74,6 +74,7 @@ internal class Translation private constructor(private val context: Context) {
     private var loading: Work? = null
     private var idle: Job? = null
     private var handle = 0L
+    private var loadedModel: String? = null
     private var engineSetting: TranslationEngine? = null
     private var activeEngine = TranslationEngine.CPU
     private val interruptedEngine = prefs.getString("engineStarting", null)
@@ -83,6 +84,8 @@ internal class Translation private constructor(private val context: Context) {
     private var audioRequest: TranslationRequest? = null
     private val power = context.getSystemService(PowerManager::class.java)
     val model = TranslationModel(context, ::unload)
+    val localModels = LocalTranslationModels(context, ::modelChanged)
+    val mlKit = MlKitTranslation()
 
     private data class Progress(
         val page: TranslatedPage? = null,
@@ -299,7 +302,8 @@ internal class Translation private constructor(private val context: Context) {
     fun clearCheckpoint(id: String) { prefs.edit().remove("$id.checkpoint").apply() }
 
     private fun checkpointKey(cursor: TranslationCursor): String = with(cursor.request) {
-        "$stamp:$page:${settings.target}:${settings.sourceOverride}:${cursor.block.passes.first}:" +
+        val modelPrefix = localModels.selected.value?.let { "$it:" }.orEmpty()
+        "$modelPrefix$stamp:$page:${settings.target}:${settings.sourceOverride}:${cursor.block.passes.first}:" +
             "${options.hashCode()}:$layoutRevision:${cursor.block.text.hashCode()}"
     }
 
@@ -327,6 +331,7 @@ internal class Translation private constructor(private val context: Context) {
     private fun closeEngine() {
         if (handle != 0L) NativeTranslation.close(handle)
         handle = 0
+        loadedModel = null
     }
 
     private fun dspDirectory(): String {
@@ -354,9 +359,11 @@ internal class Translation private constructor(private val context: Context) {
     }
 
     private fun openEngine(setting: TranslationEngine, workers: Int, ticket: Long,
-        job: kotlin.coroutines.CoroutineContext, forcedFallback: String? = null) {
+        job: kotlin.coroutines.CoroutineContext, digest: String, imported: LocalGguf?,
+        forcedFallback: String? = null) {
         val memory = memoryInfo()
-        if (memory.lowMemory || memory.availMem < TRANSLATION_MODEL_BYTES + 520_000_000L)
+        val modelBytes = imported?.bytes ?: TRANSLATION_MODEL_BYTES
+        if (memory.lowMemory || memory.availMem < modelBytes + 520_000_000L)
             throw TranslationUnavailable("Memori perangkat tidak cukup. Tutup aplikasi lain dan coba lagi.")
         val thermal = thermalStatus()
         var fallback = forcedFallback
@@ -368,7 +375,7 @@ internal class Translation private constructor(private val context: Context) {
                     candidate.name == interruptedEngine -> "Percobaan ${candidate.title} sebelumnya terhenti."
                     candidate in failedEngines -> "${candidate.title} gagal pada sesi ini."
                     (thermal ?: 0) >= PowerManager.THERMAL_STATUS_SEVERE -> "Perangkat terlalu panas untuk memuat akselerator."
-                    memory.availMem < TRANSLATION_MODEL_BYTES + 1_200_000_000L -> "RAM tersedia belum cukup untuk akselerator."
+                    memory.availMem < modelBytes + 1_200_000_000L -> "RAM tersedia belum cukup untuk akselerator."
                     else -> null
                 }
                 if (unavailable != null) {
@@ -384,12 +391,22 @@ internal class Translation private constructor(private val context: Context) {
                     TranslationEngine.NPU -> dspDirectory()
                     else -> null
                 }
-                NativeTranslation.open(model.file.path, workers, ticket, candidate.nativeId, directory)
+                if (imported == null) {
+                    NativeTranslation.open(model.file.path, workers, ticket, candidate.nativeId, directory)
+                } else {
+                    localModels.open(imported).use { descriptor ->
+                        NativeTranslation.open("/proc/self/fd/${descriptor.fd}", workers, ticket, candidate.nativeId, directory)
+                    }
+                }
+            } catch (error: TranslationUnavailable) {
+                if (accelerated) prefs.edit().remove("engineStarting").commit()
+                throw error
             } catch (error: Exception) {
                 android.util.Log.w("TuturiumTranslate", "engine=${candidate.name} openError=${error.javaClass.simpleName}")
                 0L
             }
             if (handle != 0L) {
+                loadedModel = digest
                 engineSetting = setting
                 if (activeEngine != candidate) inferenceMsPerChar = null
                 activeEngine = candidate
@@ -406,7 +423,8 @@ internal class Translation private constructor(private val context: Context) {
                 fallback = "${candidate.title} tidak dapat dimulai."
             }
         }
-        throw TranslationUnavailable("Model TranslateGemma tidak dapat dimuat. Periksa ruang dan memori perangkat.")
+        throw TranslationUnavailable(if (imported == null) "Model TranslateGemma tidak dapat dimuat. Periksa ruang dan memori perangkat."
+            else "Model GGUF gagal dimuat. Arsitektur, kuantisasi, atau ukuran file mungkin tidak cocok dengan runtime.")
     }
 
     private suspend fun calculate(request: TranslationRequest, document: ReadingDocument,
@@ -422,7 +440,10 @@ internal class Translation private constructor(private val context: Context) {
             publish(TranslatedPage(request.page, inputs.map { it.translated(it.text) }, from, order, true))
             return
         }
-        val digest = model.state.value.digest
+        val selected = localModels.selected.value
+        val useMlKit = selected == LocalTranslationModels.ML_KIT
+        val imported = localModels.files.value.firstOrNull { it.id == selected }
+        val digest = if (useMlKit) "ml-kit-v1" else imported?.id ?: model.state.value.digest.takeIf { selected == null }
         val hash = MessageDigest.getInstance("SHA-256")
         hash.update("translate-v3|$digest|$from|$to|".toByteArray())
         for (input in inputs) {
@@ -442,7 +463,8 @@ internal class Translation private constructor(private val context: Context) {
         // Publish the actual page denominator before the first block finishes.
         snapshot()
         val job = kotlin.coroutines.coroutineContext
-        val prefix by lazy { prompt(from, to).toByteArray() }
+        var promptParts: Pair<ByteArray, ByteArray>? = null
+        var checkedMlKit = false
         try {
             while (true) {
                 job.ensureActive()
@@ -451,8 +473,20 @@ internal class Translation private constructor(private val context: Context) {
                     ?: outputs.indexOfFirst { it == null }.takeIf { it >= 0 }
                     ?: break
                 val input = inputs[index]
-                val output = if (from == to || input.text.none(Char::isLetter)) input.text else {
-                    if (digest == null) throw TranslationUnavailable("Unduh model TranslateGemma untuk menerjemahkan.")
+                val output = if (from == to || input.text.none(Char::isLetter)) input.text else if (useMlKit) {
+                    if (!checkedMlKit) {
+                        closeEngine()
+                        if (!mlKit.supports(from, to))
+                            throw TranslationUnavailable("Pasangan bahasa ini belum didukung ML Kit.")
+                        if (!mlKit.ready(from, to))
+                            throw TranslationUnavailable("Unduh paket bahasa ML Kit di panel Terjemahan.")
+                        checkedMlKit = true
+                    }
+                    mlKit.translate(input.text, from, to)
+                } else {
+                    if (digest == null) throw TranslationUnavailable(if (selected == null)
+                        "Unduh model TranslateGemma atau pilih model terjemahan lain."
+                        else "Model yang dipilih tidak tersedia. Pilih ulang model terjemahan.")
                     if (memoryInfo().lowMemory) {
                         closeEngine()
                         throw TranslationUnavailable("Memori perangkat tidak cukup. Tutup aplikasi lain dan coba lagi.")
@@ -466,12 +500,13 @@ internal class Translation private constructor(private val context: Context) {
                     job.ensureActive()
                     val workers = if (hot()) 1 else minOf(3, Runtime.getRuntime().availableProcessors())
                     val setting = engineMutable.value
-                    if (handle != 0L && engineSetting != setting) closeEngine()
-                    if (handle == 0L) openEngine(setting, workers, ticket, job)
+                    if (handle != 0L && (engineSetting != setting || loadedModel != digest)) closeEngine()
+                    if (handle == 0L) openEngine(setting, workers, ticket, job, digest, imported)
+                    val (prefix, ending) = promptParts ?: modelPrompt(imported?.profile, from, to).also { promptParts = it }
                     val start = SystemClock.elapsedRealtime()
                     val candidate = try {
                         try {
-                            translate(input.text, prefix, workers, ticket)
+                            translate(input.text, prefix, ending, workers, ticket)
                         } catch (error: IllegalStateException) {
                             job.ensureActive()
                             if (activeEngine == TranslationEngine.CPU) throw error
@@ -481,8 +516,8 @@ internal class Translation private constructor(private val context: Context) {
                                 "engine=$failed tokens=${NativeTranslation.generatedTokens()} reason=$reason")
                             failedEngines += failed
                             closeEngine()
-                            openEngine(setting, workers, ticket, job, "${failed.title}: $reason")
-                            translate(input.text, prefix, workers, ticket)
+                            openEngine(setting, workers, ticket, job, digest, imported, "${failed.title}: $reason")
+                            translate(input.text, prefix, ending, workers, ticket)
                         }
                     } catch (error: IllegalStateException) {
                         job.ensureActive()
@@ -518,16 +553,35 @@ internal class Translation private constructor(private val context: Context) {
         }
     }
 
-    private fun translate(text: String, prefix: ByteArray, workers: Int, ticket: Long): String {
-        val result = NativeTranslation.translate(handle, prefix, text.trim().toByteArray(), suffix, workers, ticket)
+    private fun translate(text: String, prefix: ByteArray, ending: ByteArray, workers: Int, ticket: Long): String {
+        val result = NativeTranslation.translate(handle, prefix, text.trim().toByteArray(), ending, workers, ticket)
         if (result != null) return result.decodeToString(throwOnInvalidSequence = true).trim().ifBlank {
             throw TranslationUnavailable("Model menghasilkan terjemahan kosong.")
         }
         val (left, right) = splitTranslationText(text)
             ?: throw TranslationUnavailable("Bagian ini melebihi kapasitas model.")
         return listOf(left, right).filter(String::isNotBlank).joinToString(" ") {
-            translate(it, prefix, workers, ticket)
+            translate(it, prefix, ending, workers, ticket)
         }
+    }
+
+    private fun modelPrompt(profile: GgufProfile?, from: String, to: String): Pair<ByteArray, ByteArray> {
+        if (profile == null || profile == GgufProfile.TRANSLATEGEMMA)
+            return prompt(from, to).toByteArray() to suffix
+        val placeholder = "TUTURIUM_TRANSLATION_SOURCE_7C91"
+        val instruction = if (profile == GgufProfile.HUNYUAN) {
+            if (from.startsWith("zh") || to.startsWith("zh")) {
+                val target = Locale.forLanguageTag(to).getDisplayName(Locale.SIMPLIFIED_CHINESE)
+                "将以下文本翻译为${target}，注意只需要输出翻译后的结果，不要额外解释："
+            } else "Translate the following segment into ${languages.getValue(to)}, without additional explanation."
+        } else {
+            "Translate from ${languages.getValue(from)} to ${languages.getValue(to)}. " +
+                "Preserve the full meaning and return only the translation."
+        }
+        val rendered = NativeTranslation.chatPrompt(handle, "$instruction\n\n$placeholder".toByteArray())
+            ?.decodeToString()?.split(placeholder, limit = 3)
+        if (rendered?.size != 2) throw TranslationUnavailable("Template percakapan GGUF ini belum didukung.")
+        return rendered[0].toByteArray() to rendered[1].toByteArray()
     }
 
     private fun prompt(from: String, to: String): String {

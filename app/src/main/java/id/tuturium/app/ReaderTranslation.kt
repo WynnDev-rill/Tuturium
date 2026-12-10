@@ -19,6 +19,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -36,15 +38,44 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun ReaderTranslationSheet(translator: Translation, settings: TranslationSettings,
     selectSourceToEnable: Boolean, change: (TranslationSettings) -> Unit,
     onDelete: () -> Unit, dismiss: () -> Unit) {
     val model by translator.model.state.collectAsStateWithLifecycle()
+    val files by translator.localModels.files.collectAsStateWithLifecycle()
+    val selected by translator.localModels.selected.collectAsStateWithLifecycle()
+    val importing by translator.localModels.busy.collectAsStateWithLifecycle()
+    val importError by translator.localModels.error.collectAsStateWithLifecycle()
     val engine by translator.engine.collectAsStateWithLifecycle()
     val engineStatus by translator.engineStatus.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(translator.localModels::add)
+    }
+    val scope = rememberCoroutineScope()
+    val source = settings.sourceOverride
+    val target = settings.target
+    var mlReady by remember(source, target) { mutableStateOf(false) }
+    var mlDownloading by remember(source, target) { mutableStateOf(false) }
+    var mlError by remember(source, target) { mutableStateOf(false) }
+    LaunchedEffect(source, target, selected) {
+        if (selected == LocalTranslationModels.ML_KIT && source != null) {
+            try {
+                mlReady = translator.mlKit.ready(source, target)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                mlError = true
+            }
+        }
+    }
+    fun selectModel(id: String?) {
+        if (translator.localModels.select(id)) onDelete()
+    }
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         translator.model.download()
     }
@@ -108,7 +139,12 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
         } else {
             Column(Modifier.fillMaxWidth().heightIn(max = 660.dp).verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp)) {
-                Text("Terjemahan", style = MaterialTheme.typography.titleLarge)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Terjemahan", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    IconButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !importing) {
+                        Icon(Icons.Rounded.Add, "Tambahkan model GGUF")
+                    }
+                }
                 ListItem(headlineContent = { Text("Aktifkan terjemahan") },
                     supportingContent = { Text("Untuk dokumen ini") },
                     leadingContent = { Icon(Icons.Rounded.Translate, null) },
@@ -134,13 +170,71 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
                 if (settings.enabled && settings.sourceOverride == settings.target) Text("Bahasa sumber dan tujuan sama.",
                     style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
                 HorizontalDivider(Modifier.padding(vertical = 10.dp))
+                if (importing) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("Memeriksa file GGUF…")
+                }
+                importError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                files.forEach { item ->
+                    ListItem(headlineContent = { Text(item.name) },
+                        supportingContent = {
+                            Text("${item.profile.title} · ${item.bytes / 1_000_000} MB" +
+                                if (selected == item.id) " · Aktif" else "")
+                        },
+                        trailingContent = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (selected != item.id) TextButton(onClick = { selectModel(item.id) }) {
+                                    Text("Pilih")
+                                }
+                                IconButton(onClick = {
+                                    if (translator.localModels.detach(item)) onDelete()
+                                }) { Icon(Icons.Rounded.Close, "Lepas ${item.name}") }
+                            }
+                        })
+                }
+                ListItem(headlineContent = { Text("ML Kit") },
+                    supportingContent = { Text(if (selected == LocalTranslationModels.ML_KIT)
+                        "Aktif · paket bahasa terpisah" else "Terjemahan offline dengan paket bahasa") },
+                    trailingContent = {
+                        if (selected != LocalTranslationModels.ML_KIT)
+                            TextButton(onClick = { selectModel(LocalTranslationModels.ML_KIT) }) { Text("Pilih") }
+                    })
+                if (selected == LocalTranslationModels.ML_KIT) {
+                    when {
+                        source == null -> Text("Pilih bahasa sumber untuk menyiapkan ML Kit.")
+                        source == target -> Text("Bahasa sumber dan tujuan sama.")
+                        !translator.mlKit.supports(source, target) -> Text("Pasangan bahasa ini belum didukung ML Kit.")
+                        mlReady -> Text("Paket bahasa ML Kit siap digunakan.")
+                        else -> TextButton(enabled = !mlDownloading, onClick = {
+                            mlDownloading = true
+                            mlError = false
+                            scope.launch {
+                                try {
+                                    translator.mlKit.download(source, target)
+                                    mlReady = true
+                                    translator.modelChanged()
+                                    onDelete()
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    mlError = true
+                                } finally {
+                                    mlDownloading = false
+                                }
+                            }
+                        }) { Text(if (mlDownloading) "Mengunduh paket…" else "Unduh paket bahasa") }
+                    }
+                    if (mlError) Text("Paket bahasa ML Kit gagal disiapkan. Coba lagi.", color = MaterialTheme.colorScheme.error)
+                }
                 Text("TranslateGemma 4B", style = MaterialTheme.typography.titleMedium)
                 Text("2,38 GB · Q4_K_S · Inferensi offline setelah diunduh",
                     style = MaterialTheme.typography.bodySmall, color = SpeechifyMuted)
-                ListItem(headlineContent = { Text("Mesin inferensi") },
+                if (selected != null) TextButton(onClick = { selectModel(null) }) { Text("Pilih TranslateGemma bawaan") }
+                else Text("Model bawaan aktif", style = MaterialTheme.typography.bodySmall, color = SpeechifyMuted)
+                if (selected != LocalTranslationModels.ML_KIT) ListItem(headlineContent = { Text("Mesin inferensi") },
                     supportingContent = { Text(engine.title) },
                     modifier = Modifier.clickable { chooseEngine = true })
-                engineStatus?.let { status ->
+                engineStatus?.takeIf { selected != LocalTranslationModels.ML_KIT }?.let { status ->
                     val speed = status.tokensPerSecond?.let { String.format(Locale.getDefault(), "%.1f token/dtk", it) }
                     val timing = listOfNotNull("Muat ${status.loadMs} ms",
                         status.prefillMs?.let { "Prompt $it ms" }, speed).joinToString(" · ")

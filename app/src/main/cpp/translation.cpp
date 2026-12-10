@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <llama.h>
+#include <gguf.h>
 #include <ggml-backend.h>
 #if defined(__aarch64__)
 #include <android/log.h>
@@ -65,6 +66,32 @@ bool cancelled(void *payload) {
     return epoch.load() != *static_cast<int64_t *>(payload);
 }
 
+std::string render_chat(const char *format, const char *instruction) {
+    if (!format || !*format) return {};
+    const llama_chat_message message{"user", instruction};
+    const int size = llama_chat_apply_template(format, &message, 1, true, nullptr, 0);
+    if (size <= 0 || size > 131072) return {};
+    std::string result(size + 1, '\0');
+    if (llama_chat_apply_template(format, &message, 1, true, result.data(), result.size()) != size) return {};
+    result.resize(size);
+    return result;
+}
+
+const char *gguf_string(const gguf_context *model, const char *key) {
+    const auto index = gguf_find_key(model, key);
+    return index >= 0 && gguf_get_kv_type(model, index) == GGUF_TYPE_STRING
+        ? gguf_get_val_str(model, index) : "";
+}
+
+std::string ascii_metadata(const char *value) {
+    std::string result;
+    for (; *value && result.size() < 512; ++value) {
+        const auto c = static_cast<unsigned char>(*value);
+        result.push_back(c >= 32 && c < 127 ? char(c) : ' ');
+    }
+    return result;
+}
+
 void fail(JNIEnv *env, const char *type, const char *message) {
     const auto klass = env->FindClass(type);
     if (klass) env->ThrowNew(klass, message);
@@ -97,6 +124,43 @@ void decode(Session &session, llama_token *tokens, int count) {
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_id_tuturium_app_NativeTranslation_epoch(JNIEnv *, jobject) { return epoch.load(); }
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_id_tuturium_app_NativeTranslation_inspectGguf(JNIEnv *env, jobject, jstring path) {
+    const char *filename = env->GetStringUTFChars(path, nullptr);
+    if (!filename) return nullptr;
+    std::unique_ptr<gguf_context, decltype(&gguf_free)> model(
+        gguf_init_from_file(filename, {true, nullptr}), gguf_free);
+    env->ReleaseStringUTFChars(path, filename);
+    if (!model || gguf_get_n_tensors(model.get()) == 0) return nullptr;
+    const auto part_count = gguf_find_key(model.get(), "split.count");
+    if (part_count >= 0 && (gguf_get_kv_type(model.get(), part_count) != GGUF_TYPE_UINT16 ||
+        gguf_get_val_u16(model.get(), part_count) > 1)) return nullptr;
+    const auto type = std::string(gguf_string(model.get(), "general.type"));
+    if (!type.empty() && type != "model") return nullptr;
+    const auto architecture = ascii_metadata(gguf_string(model.get(), "general.architecture"));
+    const auto identity = ascii_metadata(gguf_string(model.get(), "general.name")) + " " +
+        ascii_metadata(gguf_string(model.get(), "general.basename")) + " " +
+        ascii_metadata(gguf_string(model.get(), "general.finetune"));
+    const bool supported = !render_chat(gguf_string(model.get(), "tokenizer.chat_template"), "TUTURIUM_TEXT").empty();
+    const auto result = env->NewObjectArray(3, env->FindClass("java/lang/String"), nullptr);
+    if (!result) return nullptr;
+    env->SetObjectArrayElement(result, 0, env->NewStringUTF(architecture.c_str()));
+    env->SetObjectArrayElement(result, 1, env->NewStringUTF(identity.c_str()));
+    env->SetObjectArrayElement(result, 2, env->NewStringUTF(supported ? "1" : "0"));
+    return result;
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_id_tuturium_app_NativeTranslation_chatPrompt(JNIEnv *env, jobject, jlong handle, jbyteArray message) {
+    const auto &session = *reinterpret_cast<Session *>(handle);
+    const auto input = bytes(env, message);
+    const auto output = render_chat(llama_model_chat_template(session.model.get(), nullptr), input.c_str());
+    if (output.empty()) return nullptr;
+    const auto result = env->NewByteArray(output.size());
+    if (result) env->SetByteArrayRegion(result, 0, output.size(), reinterpret_cast<const jbyte *>(output.data()));
+    return result;
+}
 
 extern "C" JNIEXPORT void JNICALL
 Java_id_tuturium_app_NativeTranslation_cancel(JNIEnv *, jobject) { ++epoch; }
@@ -197,6 +261,10 @@ Java_id_tuturium_app_NativeTranslation_translate(JNIEnv *env, jobject, jlong han
         const auto *vocab = llama_model_get_vocab(session.model.get());
         std::vector<llama_token> prompt_prefix;
         append_tokens(prompt_prefix, vocab, bytes(env, prefix), true);
+        if (!prompt_prefix.empty() && llama_vocab_get_add_bos(vocab) &&
+            prompt_prefix.front() != llama_vocab_bos(vocab)) {
+            prompt_prefix.insert(prompt_prefix.begin(), llama_vocab_bos(vocab));
+        }
         auto tokens = prompt_prefix;
         append_tokens(tokens, vocab, bytes(env, input), false);
         append_tokens(tokens, vocab, bytes(env, suffix), true);
