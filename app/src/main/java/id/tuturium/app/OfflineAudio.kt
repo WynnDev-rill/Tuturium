@@ -78,7 +78,7 @@ internal class SupertonicBuffer(private val accelerated: Boolean = false) {
             count >= 12 || (playbackRate < 2f && nowMs - firstReadyAt >= 8_000)
     }
 
-    fun atCapacity(playbackRate: Float, remainingMs: Long, count: Int, thermal: Int = 0): Boolean {
+    fun capacityMs(playbackRate: Float, thermal: Int): Long {
         val demand = inferenceRatio * playbackRate
         val target = when {
             thermal >= android.os.PowerManager.THERMAL_STATUS_SEVERE -> 45_000L
@@ -88,9 +88,11 @@ internal class SupertonicBuffer(private val accelerated: Boolean = false) {
             else -> 90_000L
         }
         // The current model outputs 44.1 kHz PCM. Bound disk lookahead to about 63 MiB plus one clip.
-        val limit = minOf((playbackRate * target).toLong(), 750_000L)
-        return count >= 384 || (count > 1 && remainingMs >= limit)
+        return minOf((playbackRate * target).toLong(), 750_000L)
     }
+
+    fun atCapacity(playbackRate: Float, remainingMs: Long, count: Int, thermal: Int = 0): Boolean =
+        count >= 384 || (count > 1 && remainingMs >= capacityMs(playbackRate, thermal))
 
     fun compressionFits(playbackRate: Float, remainingMs: Long, thermal: Int): Boolean =
         thermal < android.os.PowerManager.THERMAL_STATUS_MODERATE &&
@@ -182,7 +184,8 @@ internal class OfflineAudio(
         volume: Float = 1f, onPass: (OfflinePass) -> Unit, onSpoken: (OfflinePass, Long) -> Unit,
         onRange: (IntRange) -> Unit, onRendering: (Boolean) -> Unit,
         onDone: () -> Unit, onError: (Throwable) -> Unit,
-        nextTranslatedPass: (suspend () -> OfflinePass?)? = null
+        nextTranslatedPass: (suspend () -> OfflinePass?)? = null,
+        onTranslationLookahead: (OfflinePass, Double, Float) -> Unit = { _, _, _ -> }
     ) {
         stop()
         val engine = ExoPlayer.Builder(context).build()
@@ -193,7 +196,9 @@ internal class OfflineAudio(
         var buffer = SupertonicBuffer()
         bufferChanged = { room.trySend(Unit) }
         var sourceDone = false
-        var waitingForTranslation = false
+        val translatedReserve = nextTranslatedPass?.let { TranslatedAudioReserve() }
+        var translationCoasting = false
+        var warmUntil = 0L
         var sourceError: Exception? = null
         var started = false
         var queuedMs = 0L
@@ -203,6 +208,12 @@ internal class OfflineAudio(
         var thermal = 0
         val power = context.getSystemService(android.os.PowerManager::class.java)
         var rendering = false
+        fun translatedAudioReady(remainingMs: Long, count: Int): Boolean {
+            val reserve = translatedReserve ?: return true
+            val rate = engine.playbackParameters.speed
+            return sourceDone || remainingMs >= rate * reserve.startMs() ||
+                buffer.atCapacity(rate, remainingMs, count, thermal)
+        }
         val metrics = PlaybackMetrics(SystemClock.elapsedRealtime())
         reportPerformance = { metrics.report(engine.playbackParameters.speed, SystemClock.elapsedRealtime()) }
         engine.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
@@ -304,7 +315,8 @@ internal class OfflineAudio(
                     ?: return
                 val count = engine.mediaItemCount - position
                 val remaining = clips.values.drop(position).sumOf { it.audio.durationMs }
-                if (buffer.recoveryReady(engine.playbackParameters.speed, remaining, count, sourceDone)) {
+                if (translatedAudioReady(remaining, count) &&
+                    buffer.recoveryReady(engine.playbackParameters.speed, remaining, count, sourceDone)) {
                     recoveryStart = null
                     recovering = false
                     engine.seekToDefaultPosition(position)
@@ -312,8 +324,9 @@ internal class OfflineAudio(
                 }
                 return
             }
-            if (!started && buffer.ready(engine.playbackParameters.speed,
-                    queuedMs, clips.size, sourceDone || waitingForTranslation,
+            if (!started && translatedAudioReady(queuedMs, clips.size) &&
+                buffer.ready(engine.playbackParameters.speed,
+                    queuedMs, clips.size, sourceDone,
                     SystemClock.elapsedRealtime())
             ) {
                 started = true
@@ -354,6 +367,7 @@ internal class OfflineAudio(
             val now = SystemClock.elapsedRealtime()
             if (android.os.Build.VERSION.SDK_INT >= 29 && now - lastThermalSample >= 2_000L) {
                 thermal = power.currentThermalStatus
+                if (thermal >= android.os.PowerManager.THERMAL_STATUS_MODERATE) warmUntil = now + 15_000
                 metrics.peakThermal = maxOf(metrics.peakThermal, thermal)
                 lastThermalSample = now
             }
@@ -369,13 +383,23 @@ internal class OfflineAudio(
                     val initial = passages.iterator()
                     var clipNumber = 0L
                     while (true) {
-                        while (bufferAtCapacity()) {
+                        while (true) {
+                            val full = bufferAtCapacity()
+                            val rate = engine.playbackParameters.speed
+                            val remaining = (queuedMs - engine.currentPosition).coerceAtLeast(0)
+                            if (translatedReserve != null) {
+                                if (full) translationCoasting = true
+                                val refillAt = minOf(translatedReserve.refillMs() * rate.toDouble(),
+                                    buffer.capacityMs(rate, thermal) * .8)
+                                if (remaining <= refillAt && !full) translationCoasting = false
+                            }
+                            if (!full && !translationCoasting) break
+                            prepareWhenBuffered()
                             withTimeoutOrNull(2_000L) { room.receive() }
                         }
+                        val preparationStarted = SystemClock.elapsedRealtime()
                         val pass = if (initial.hasNext()) initial.next() else {
                             if (nextTranslatedPass == null) break
-                            waitingForTranslation = true
-                            prepareWhenBuffered()
                             val waitingSince = SystemClock.elapsedRealtime()
                             try {
                                 nextTranslatedPass() ?: break
@@ -388,7 +412,6 @@ internal class OfflineAudio(
                                 val waited = SystemClock.elapsedRealtime() - waitingSince
                                 if (waited >= 200) android.util.Log.d("TuturiumTranslate",
                                     "audioQueueWaitMs=$waited")
-                                waitingForTranslation = false
                             }
                         }
                         val id = (clipNumber++).toString()
@@ -397,11 +420,18 @@ internal class OfflineAudio(
                             val startMs = SystemClock.elapsedRealtime()
                             val rate = engine.playbackParameters.speed
                             val remaining = (queuedMs - engine.currentPosition).coerceAtLeast(0)
+                            if (translatedReserve != null && remaining > 0 &&
+                                startMs >= warmUntil && remaining / rate < translatedReserve.refillMs()) {
+                                onTranslationLookahead(pass, (remaining / rate).toDouble(), rate)
+                            }
                             val steps = buffer.inferenceSteps(rate, remaining, !started || recovering, thermal)
                             val compress = started && !recovering && buffer.compressionFits(rate, remaining, thermal)
                             val audio = synthesize(context, voice, pass.speech.text, file, steps, compress, pass.pauseAfterMs)
                             ensureActive()
                             val finishedMs = SystemClock.elapsedRealtime()
+                            if (!audio.cacheHit || startMs - preparationStarted >= 200) {
+                                translatedReserve?.prepared(finishedMs - preparationStarted)
+                            }
                             buffer.generated(audio.durationMs, finishedMs - startMs, finishedMs, audio.cacheHit, steps)
                             metrics.generated(audio, finishedMs - startMs, steps)
                             clips[id] = Clip(id, pass, file, audio)
