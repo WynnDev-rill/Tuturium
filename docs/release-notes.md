@@ -1,3 +1,8 @@
+## Tuturium 1.3.52
+
+- Sampul dokumen yang lama maupun baru ikut cadangan pribadi Google Drive dan dipulihkan ketika akun yang sama dihubungkan lagi.
+- Opsi Tambahkan/Ganti sampul berada tepat di bawah Sematkan di atas.
+
 ## Tuturium 1.3.51
 
 - Keluar dari pembaca kembali ke folder dokumen dan menampilkan indikator penyimpanan progres.
