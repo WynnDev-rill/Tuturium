@@ -243,6 +243,7 @@ class Library private constructor(context: Context) :
     internal fun setCover(id: String, bitmap: android.graphics.Bitmap?) {
         check(book(id) != null) { "Dokumen tidak ditemukan." }
         BookCovers.write(appContext, id, bitmap)
+        TuturiumCloud.markDirty(appContext)
     }
 
     private fun eraseBook(id: String, trashOnly: Boolean): Boolean {
@@ -262,7 +263,7 @@ class Library private constructor(context: Context) :
         }
         if (removed) {
             documentFile(id).delete()
-            runCatching { BookCovers.write(appContext, id, null) }
+            runCatching { BookCovers.purge(appContext, id) }
             File(folder, "$id.pdf").delete()
             File(appContext.cacheDir, "shared/Tuturium-$id.txt").delete()
             PdfMarginStore.write(appContext, id, PdfMarginSettings())
@@ -317,7 +318,8 @@ class Library private constructor(context: Context) :
     @Synchronized
     internal fun restoreCloudBook(
         incoming: Book, deleted: Boolean, sections: File,
-        marks: List<Bookmark>, originalPdf: File?
+        marks: List<Bookmark>, originalPdf: File?,
+        coverRevision: Long? = null, coverJpeg: File? = null
     ): Boolean {
         require(UUID.fromString(incoming.id).toString() == incoming.id)
         val db = writableDatabase
@@ -329,6 +331,8 @@ class Library private constructor(context: Context) :
             copyCloudFile(originalPdf, AtomicFile(pdf))
         }
         if (!document.baseFile.isFile) copyCloudFile(sections, document)
+        // A cover has its own revision; newer progress must not block cover recovery.
+        if (coverRevision != null) BookCovers.restore(appContext, incoming.id, coverRevision, coverJpeg)
 
         // Compare and write metadata in one transaction. Progress and mark
         // changes can be committed while immutable contents are being copied.
