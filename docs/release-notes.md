@@ -1,3 +1,7 @@
+## Tuturium 1.3.50
+
+- Mode PDF tetap menampilkan halaman asli tanpa kotak terjemahan. Sorotan tetap mengikuti posisi audio terjemahan di teks asli. Untuk membaca hasil terjemahan, gunakan mode Teks.
+
 ## Tuturium 1.3.49
 
 - Perubahan bahasa sumber atau tujuan otomatis menyiapkan paket bahasa ML Kit yang diperlukan. Paket yang tersimpan langsung dipakai.
