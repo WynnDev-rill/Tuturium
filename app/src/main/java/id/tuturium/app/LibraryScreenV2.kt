@@ -493,6 +493,20 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
                     if (BookActions.pinned(context, book.id)) "Lepas sematan" else "Sematkan di atas") {
                     BookActions.togglePin(context, book.id); revision++; activeFile = null
                 }
+                SheetAction(Icons.Rounded.Image, if (cover == null) "Tambahkan sampul" else "Ganti sampul") {
+                    coverBookId = book.id
+                    activeFile = null
+                    runCatching {
+                        pickCover.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }.onFailure {
+                        coverBookId = null
+                        model.status = "Pemilih gambar tidak tersedia."
+                    }
+                }
+                if (cover != null) SheetAction(Icons.Rounded.HideImage, "Hapus sampul") {
+                    activeFile = null
+                    model.changeCover(book.id, null)
+                }
                 SheetAction(Icons.Rounded.Schedule,
                     if (BookActions.later(context, book.id)) "Hapus dari Baca nanti" else "Baca nanti") {
                     BookActions.toggleLater(context, book.id); revision++; activeFile = null
@@ -521,20 +535,6 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
                 }
                 SheetAction(Icons.Rounded.Edit, "Ubah nama") {
                     renameFile = book; activeFile = null
-                }
-                SheetAction(Icons.Rounded.Image, if (cover == null) "Tambahkan sampul" else "Ganti sampul") {
-                    coverBookId = book.id
-                    activeFile = null
-                    runCatching {
-                        pickCover.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    }.onFailure {
-                        coverBookId = null
-                        model.status = "Pemilih gambar tidak tersedia."
-                    }
-                }
-                if (cover != null) SheetAction(Icons.Rounded.HideImage, "Hapus sampul") {
-                    activeFile = null
-                    model.changeCover(book.id, null)
                 }
                 SheetAction(Icons.Rounded.FileDownload, "Unduh") {
                     downloadBook = book
