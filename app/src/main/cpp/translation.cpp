@@ -65,17 +65,6 @@ bool cancelled(void *payload) {
     return epoch.load() != *static_cast<int64_t *>(payload);
 }
 
-std::string render_chat(const char *format, const char *instruction) {
-    if (!format || !*format) return {};
-    const llama_chat_message message{"user", instruction};
-    const int size = llama_chat_apply_template(format, &message, 1, true, nullptr, 0);
-    if (size <= 0 || size > 131072) return {};
-    std::string result(size + 1, '\0');
-    if (llama_chat_apply_template(format, &message, 1, true, result.data(), result.size()) != size) return {};
-    result.resize(size);
-    return result;
-}
-
 void fail(JNIEnv *env, const char *type, const char *message) {
     const auto klass = env->FindClass(type);
     if (klass) env->ThrowNew(klass, message);
@@ -108,23 +97,6 @@ void decode(Session &session, llama_token *tokens, int count) {
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_id_tuturium_app_NativeTranslation_epoch(JNIEnv *, jobject) { return epoch.load(); }
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_id_tuturium_app_NativeTranslation_supportsChatTemplate(JNIEnv *env, jobject, jbyteArray format) {
-    const auto value = bytes(env, format);
-    return !render_chat(value.c_str(), "TUTURIUM_TEXT").empty();
-}
-
-extern "C" JNIEXPORT jbyteArray JNICALL
-Java_id_tuturium_app_NativeTranslation_chatPrompt(JNIEnv *env, jobject, jlong handle, jbyteArray message) {
-    const auto &session = *reinterpret_cast<Session *>(handle);
-    const auto input = bytes(env, message);
-    const auto output = render_chat(llama_model_chat_template(session.model.get(), nullptr), input.c_str());
-    if (output.empty()) return nullptr;
-    const auto result = env->NewByteArray(output.size());
-    if (result) env->SetByteArrayRegion(result, 0, output.size(), reinterpret_cast<const jbyte *>(output.data()));
-    return result;
-}
 
 extern "C" JNIEXPORT void JNICALL
 Java_id_tuturium_app_NativeTranslation_cancel(JNIEnv *, jobject) { ++epoch; }

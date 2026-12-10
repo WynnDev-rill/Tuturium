@@ -1,3 +1,9 @@
+## Tuturium 1.3.46
+
+- Model Offline Terjemahan menggabungkan TranslateGemma dan ML Kit dalam satu kartu. Paket terpasang langsung tersedia untuk dokumen dengan terjemahan aktif.
+- Gemma mengerjakan blok yang memerlukan konteks. ML Kit menangani teks sederhana atau blok yang segera dibutuhkan pemutar ketika paket bahasa siap.
+- Impor model eksternal dan VoxNexus dilepas dari aplikasi. File pengguna tetap berada di penyimpanan perangkat.
+
 ## Tuturium 1.3.45
 
 - File resmi VoxNexus diverifikasi berdasarkan ukuran dan SHA-256, lalu dipakai oleh runtime khusus VoxNexus. Pilih file di HP untuk mengaktifkannya langsung.

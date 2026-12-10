@@ -184,7 +184,7 @@ internal class OfflineAudio(
         volume: Float = 1f, onPass: (OfflinePass) -> Unit, onSpoken: (OfflinePass, Long) -> Unit,
         onRange: (IntRange) -> Unit, onRendering: (Boolean) -> Unit,
         onDone: () -> Unit, onError: (Throwable) -> Unit,
-        nextTranslatedPass: (suspend () -> OfflinePass?)? = null,
+        nextTranslatedPass: (suspend (Boolean) -> OfflinePass?)? = null,
         onTranslationLookahead: (OfflinePass, Double, Float) -> Unit = { _, _, _ -> }
     ) {
         stop()
@@ -402,7 +402,9 @@ internal class OfflineAudio(
                             if (nextTranslatedPass == null) break
                             val waitingSince = SystemClock.elapsedRealtime()
                             try {
-                                nextTranslatedPass() ?: break
+                                val rate = engine.playbackParameters.speed
+                                val remaining = (queuedMs - engine.currentPosition).coerceAtLeast(0)
+                                nextTranslatedPass(remaining / rate < 12_000) ?: break
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Exception) {
