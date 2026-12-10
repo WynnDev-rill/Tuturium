@@ -1,3 +1,8 @@
+## Tuturium 1.3.51
+
+- Keluar dari pembaca kembali ke folder dokumen dan menampilkan indikator penyimpanan progres.
+- Tambahkan atau ganti sampul dari menu tiga titik. Label format dokumen tetap terlihat; gambar sampul disimpan hanya di perangkat.
+
 ## Tuturium 1.3.50
 
 - Mode PDF tetap menampilkan halaman asli tanpa kotak terjemahan. Sorotan tetap mengikuti posisi audio terjemahan di teks asli. Untuk membaca hasil terjemahan, gunakan mode Teks.
