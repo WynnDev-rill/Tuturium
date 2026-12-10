@@ -59,12 +59,16 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
     val source = settings.sourceOverride
     val target = settings.target
     var mlReady by remember(source, target) { mutableStateOf(false) }
-    var mlDownloading by remember(source, target) { mutableStateOf(false) }
+    val downloads by translator.languagePackDownloads.collectAsStateWithLifecycle()
+    val packStatus = source?.let { downloads[it to target] }
+    val mlDownloading = packStatus == LanguagePackStatus.DOWNLOADING
     var mlError by remember(source, target) { mutableStateOf(false) }
     var mlInstalled by remember { mutableStateOf(false) }
     var mlDeleting by remember { mutableStateOf(false) }
     val canDownloadMl = source != null && source != target && translator.mlKit.supports(source, target)
-    LaunchedEffect(source, target) {
+    LaunchedEffect(source, target, packStatus) {
+        if (mlDownloading) return@LaunchedEffect
+        mlError = false
         try {
             mlInstalled = translator.mlKit.hasPackages()
         } catch (cancelled: CancellationException) {
@@ -72,7 +76,7 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
         } catch (_: Exception) {
             mlError = true
         }
-        if (canDownloadMl && source != null) {
+        if (canDownloadMl) {
             try {
                 mlReady = translator.mlKit.ready(source, target)
             } catch (cancelled: CancellationException) {
@@ -93,24 +97,7 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
     }
     fun downloadOffline() {
         if (model.digest == null && (model.received == null || model.paused)) startDownload()
-        if (canDownloadMl && source != null && !mlReady && !mlDownloading) {
-            mlDownloading = true
-            mlError = false
-            scope.launch {
-                try {
-                    translator.mlKit.download(source, target)
-                    mlReady = true
-                    mlInstalled = true
-                    translator.languagePacksReady()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    mlError = true
-                } finally {
-                    mlDownloading = false
-                }
-            }
-        }
+        if (canDownloadMl && !mlReady) translator.downloadLanguagePacks(source, target)
     }
     var language by remember(selectSourceToEnable) { mutableStateOf<String?>(if (selectSourceToEnable) "source" else null) }
     var enableAfterSource by remember(selectSourceToEnable) { mutableStateOf(selectSourceToEnable) }
@@ -228,7 +215,7 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
                     }
                 }
                 model.error?.let { TranslationLabel(it, 12, Modifier.padding(top = 8.dp), color = TranslationError) }
-                if (mlError) TranslationLabel("Paket ML Kit gagal disiapkan.", 12, Modifier.padding(top = 8.dp),
+                if (mlError || packStatus == LanguagePackStatus.FAILED) TranslationLabel("Paket ML Kit gagal disiapkan.", 12, Modifier.padding(top = 8.dp),
                     color = TranslationError)
                 when {
                     model.deleting || mlDeleting -> TranslationLabel("Menghapus model…", 13, Modifier.padding(top = 12.dp))
@@ -246,10 +233,15 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
                     }
                     mlDownloading -> TranslationLabel("Mengunduh paket bahasa…", 13, Modifier.padding(top = 12.dp))
                     !installed -> Button(onClick = ::downloadOffline, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
-                        TranslationLabel(if (model.digest == null) "Unduh model" else "Unduh paket bahasa", 14, bold = true)
+                        val label = when {
+                            model.digest == null -> "Unduh model"
+                            packStatus == LanguagePackStatus.FAILED || mlError -> "Coba lagi"
+                            else -> "Unduh paket bahasa"
+                        }
+                        TranslationLabel(label, 14, bold = true)
                     }
                 }
-                if (!model.deleting && !mlDeleting && !mlDownloading &&
+                if (!model.deleting && !mlDeleting && LanguagePackStatus.DOWNLOADING !in downloads.values &&
                     received == null && !model.paused && (model.digest != null || mlInstalled)) {
                     TextButton(onClick = { confirmDelete = true },
                         modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 9.dp),
