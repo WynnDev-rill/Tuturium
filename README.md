@@ -113,9 +113,9 @@ Buka **Opsi pembaca → Terjemahan** untuk mengaktifkannya pada dokumen, memilih
 
 Bobot model diunduh terpisah dari APK dan diverifikasi terhadap ukuran serta SHA-256 revisinya. PDF dan Teks berbagi hasil yang dikerjakan per blok dalam satu halaman. TTS dapat mulai setelah blok bacaan siap; hasil yang sudah selesai disimpan untuk percobaan ulang. PDF tetap dirender dari dokumen asli tanpa panel tambahan; hasil lengkap bisa dibuka di mode Teks. [Model GGUF](https://huggingface.co/bullerwins/translategemma-4b-it-GGUF) · [TranslateGemma](https://developers.googleblog.com/en/translategemma/) · [llama.cpp](https://github.com/ggml-org/llama.cpp/tree/b13093)
 
-Pada **Opsi pembaca → Terjemahan → Mesin inferensi**, CPU adalah pilihan awal. GPU Adreno memakai OpenCL dan NPU Hexagon memakai HTP dari build Snapdragon llama.cpp b13093. Opsi Otomatis mencoba GPU, NPU, lalu CPU sesuai ketersediaan driver, RAM, dan suhu. Mesin berganti pada blok berikut yang memerlukan inferensi. Tuturium memuat satu sesi model melalui pemetaan file, menyimpan kernel GPU yang sudah dikompilasi di cache perangkat, membatasi persiapan halaman ketika perangkat panas, dan memakai hasil cache terjemahan di semua mesin.
+Panel **Terjemahan** menampilkan paket model offline dan ukuran file TranslateGemma. TranslateGemma mencoba NPU Hexagon HVX, CPU, lalu GPU Adreno saat memuat engine. Saat inferensi gagal, blok yang sama dicoba pada mesin berikutnya. ML Kit tetap menangani blok yang ditetapkan untuk paket bahasa offline.
 
-Untuk membandingkan mesin pada POCO F6, siapkan salinan terpisah dari teks uji dengan variasi kecil di awal blok uji agar hasilnya belum ada di cache. Jalankan CPU, GPU, dan NPU pada suhu awal yang serupa. Menu Terjemahan menunjukkan mesin yang terakhir dipakai, waktu muat, waktu prompt, dan token per detik. Logcat `TuturiumTranslate` juga menunjukkan status panas Android dan RAM yang tersedia tanpa menyertakan isi buku.
+Logcat `TuturiumTranslate` menunjukkan mesin yang benar-benar dipakai, waktu inferensi, dan status panas Android tanpa menyertakan isi buku.
 
 ## Build dan pengujian
 

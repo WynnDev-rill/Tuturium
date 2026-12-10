@@ -3,9 +3,10 @@ package id.tuturium.app
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.PowerManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
@@ -19,10 +20,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -30,7 +36,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -39,13 +47,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ReaderTranslationSheet(translator: Translation, settings: TranslationSettings,
     selectSourceToEnable: Boolean, change: (TranslationSettings) -> Unit,
     onDelete: () -> Unit, dismiss: () -> Unit) {
     val model by translator.model.state.collectAsStateWithLifecycle()
-    val engine by translator.engine.collectAsStateWithLifecycle()
-    val engineStatus by translator.engineStatus.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val source = settings.sourceOverride
@@ -106,32 +113,16 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
     }
     var language by remember(selectSourceToEnable) { mutableStateOf<String?>(if (selectSourceToEnable) "source" else null) }
     var enableAfterSource by remember(selectSourceToEnable) { mutableStateOf(selectSourceToEnable) }
-    var chooseEngine by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val names = remember(translator) { translator.languages.keys.sortedBy(translator::name) }
-    TuturiumSheet(onDismissRequest = dismiss, containerColor = SpeechifyPanel) {
-        if (chooseEngine) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { chooseEngine = false }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali") }
-                Text("Mesin inferensi", style = MaterialTheme.typography.titleLarge)
-            }
-            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-                TranslationEngine.entries.forEach { option ->
-                    val description = when (option) {
-                        TranslationEngine.AUTO -> "Coba GPU, lalu NPU, lalu CPU"
-                        TranslationEngine.GPU, TranslationEngine.NPU -> "Eksperimental · beralih ke CPU jika gagal"
-                        TranslationEngine.CPU -> null
-                    }
-                    ListItem(headlineContent = { Text(option.title) },
-                        supportingContent = if (description != null) { { Text(description) } } else null,
-                        trailingContent = { RadioButton(engine == option, onClick = null) },
-                        modifier = Modifier.clickable {
-                            translator.selectEngine(option)
-                            chooseEngine = false
-                        })
-                }
-            }
-        } else if (language != null) {
+    val sheetShape = RoundedCornerShape(topStart = 36.dp, topEnd = 36.dp, bottomStart = 24.dp, bottomEnd = 24.dp)
+    ModalBottomSheet(onDismissRequest = dismiss, containerColor = TranslationPanel,
+        contentColor = TranslationInk, shape = sheetShape, dragHandle = null,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Box(Modifier.fillMaxWidth().padding(top = 15.dp, bottom = 16.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.width(36.dp).height(4.dp).background(Color(0xFFC3C4CE), RoundedCornerShape(4.dp)))
+        }
+        if (language != null) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = {
                     if (selectSourceToEnable) dismiss()
@@ -156,90 +147,107 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
                 }
             }
         } else {
-            Column(Modifier.fillMaxWidth().heightIn(max = 660.dp).verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp)) {
-                Text("Terjemahan", style = MaterialTheme.typography.titleLarge)
-                ListItem(headlineContent = { Text("Aktifkan terjemahan") },
-                    supportingContent = { Text("Untuk dokumen ini") },
-                    leadingContent = { Icon(Icons.Rounded.Translate, null) },
-                    trailingContent = {
-                        Switch(settings.enabled, {
-                            if (it && settings.sourceOverride == null) {
-                                enableAfterSource = true
-                                language = "source"
-                            } else change(settings.copy(enabled = it))
-                        },
-                            modifier = Modifier.semantics { contentDescription = "Aktifkan terjemahan dokumen" })
-                    })
-                ListItem(headlineContent = { Text("Bahasa tujuan") },
-                    supportingContent = { Text(translator.name(settings.target)) },
-                    modifier = Modifier.clickable { language = "target" })
-                ListItem(headlineContent = { Text("Bahasa sumber") },
-                    supportingContent = { Text(settings.sourceOverride?.let(translator::name) ?: "Pilih bahasa utama dokumen") },
-                    trailingContent = {
-                        TextButton(onClick = { language = "source" }) {
-                            Text(if (settings.sourceOverride == null) "Pilih" else "Ubah")
+            val panelGlow = Brush.radialGradient(listOf(Color(0xFF4B34AC), Color.Transparent),
+                center = Offset(Float.POSITIVE_INFINITY, 0f), radius = 470f)
+            Column(Modifier.fillMaxWidth().heightIn(max = 620.dp)
+                .background(Brush.verticalGradient(listOf(Color(0xFF222B46), TranslationPanel, Color(0xFF202645))))
+                .background(panelGlow).verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, top = 6.dp, end = 20.dp, bottom = 64.dp)) {
+                Row(Modifier.padding(start = 10.dp, bottom = 19.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(44.dp).translationGlass(14, vivid = true), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Translate, null, tint = TranslationInk, modifier = Modifier.size(26.dp))
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    TranslationLabel("Terjemahan", 24, bold = true)
+                }
+                Row(Modifier.fillMaxWidth().translationGlass(16).padding(horizontal = 15.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Translate, null, tint = TranslationInk, modifier = Modifier.size(25.dp))
+                    Spacer(Modifier.width(14.dp))
+                    TranslationLabel("Aktifkan terjemahan", 16, Modifier.weight(1f), bold = true)
+                    Switch(settings.enabled, {
+                        if (it && settings.sourceOverride == null) {
+                            enableAfterSource = true
+                            language = "source"
+                        } else change(settings.copy(enabled = it))
+                    }, modifier = Modifier.semantics { contentDescription = "Aktifkan terjemahan dokumen" },
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Color(0xFF7665FF)))
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 23.dp, bottom = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    TranslationLabel("Bahasa sumber", 13, color = TranslationMuted)
+                    TranslationLabel("Bahasa tujuan", 13, color = TranslationMuted)
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TranslationLanguageButton(source?.let(translator::name) ?: "Pilih bahasa", Modifier.weight(1f)) {
+                        language = "source"
+                    }
+                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, tint = TranslationMuted,
+                        modifier = Modifier.size(22.dp))
+                    TranslationLanguageButton(translator.name(target), Modifier.weight(1f)) { language = "target" }
+                }
+                if (settings.enabled && source == target) {
+                    TranslationLabel("Bahasa sumber dan tujuan sama.", 12, Modifier.padding(top = 8.dp),
+                        color = TranslationMuted)
+                }
+
+                val received = model.received
+                val installed = model.digest != null && (!canDownloadMl || mlReady)
+                val size = remember {
+                    String.format(Locale.forLanguageTag("id-ID"), "%.2f GB", TRANSLATION_MODEL_BYTES / 1_000_000_000.0)
+                }
+                Spacer(Modifier.height(26.dp))
+                Row(Modifier.fillMaxWidth().translationGlass(16)
+                    .padding(horizontal = 14.dp, vertical = 15.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(Modifier.size(40.dp).translationGlass(12, vivid = true), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Layers, null, tint = Color(0xFFD5CBFF), modifier = Modifier.size(25.dp))
+                    }
+                    Box(Modifier.height(33.dp).width(1.dp).background(Color(0xFF596282)))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TranslationLabel("Model Offline Terjemahan", 15, bold = true)
+                        TranslationLabel("TranslateGemma · $size", 12, color = TranslationMuted)
+                    }
+                    if (installed) Row(Modifier.background(Color(0xFF184A47), RoundedCornerShape(20.dp))
+                        .border(1.dp, Color(0xFF438B7C), RoundedCornerShape(20.dp))
+                        .padding(horizontal = 7.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Icon(Icons.Rounded.CheckCircleOutline, null, tint = Color(0xFF95F3D3),
+                            modifier = Modifier.size(14.dp))
+                        TranslationLabel("Terpasang", 11, color = Color(0xFF95F3D3))
+                    }
+                }
+                model.error?.let { TranslationLabel(it, 12, Modifier.padding(top = 8.dp), color = TranslationError) }
+                if (mlError) TranslationLabel("Paket ML Kit gagal disiapkan.", 12, Modifier.padding(top = 8.dp),
+                    color = TranslationError)
+                when {
+                    model.deleting || mlDeleting -> TranslationLabel("Menghapus model…", 13, Modifier.padding(top = 12.dp))
+                    received != null || model.paused -> {
+                        val bytes = received ?: 0L
+                        val fraction = (bytes.toDouble() / TRANSLATION_MODEL_BYTES).toFloat().coerceIn(0f, 1f)
+                        LinearProgressIndicator(progress = { fraction },
+                            modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp))
+                        TranslationLabel(model.status ?: "Gemma · ${(fraction * 100).toInt()}% · ${bytes / 1_000_000} MB", 12)
+                        Row {
+                            if (model.paused) TextButton(onClick = ::downloadOffline) { TranslationLabel("Lanjutkan", 13) }
+                            else TextButton(onClick = translator.model::pause) { TranslationLabel("Jeda", 13) }
+                            TextButton(onClick = translator.model::cancel) { TranslationLabel("Batalkan", 13) }
                         }
-                    })
-                if (settings.enabled && settings.sourceOverride == settings.target) Text("Bahasa sumber dan tujuan sama.",
-                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
-                Card(Modifier.fillMaxWidth().padding(top = 10.dp)) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text("Model Offline Terjemahan", style = MaterialTheme.typography.titleMedium)
-                        Text("TranslateGemma 4B · 2,38 GB\nML Kit · paket bahasa sesuai dokumen",
-                            style = MaterialTheme.typography.bodySmall)
-                        if (canDownloadMl && mlReady) Text("Paket bahasa ML Kit siap.")
-                        if (mlDownloading) Text("Mengunduh paket bahasa ML Kit…")
-                        if (mlError) Text("Paket bahasa ML Kit gagal disiapkan. Coba lagi.", color = MaterialTheme.colorScheme.error)
-                        ListItem(headlineContent = { Text("Mesin inferensi") },
-                            supportingContent = { Text("TranslateGemma · ${engine.title}") },
-                            modifier = Modifier.clickable { chooseEngine = true })
-                        engineStatus?.let { status ->
-                            val speed = status.tokensPerSecond?.let { String.format(Locale.getDefault(), "%.1f token/dtk", it) }
-                            val timing = listOfNotNull("Muat ${status.loadMs} ms",
-                                status.prefillMs?.let { "Prompt $it ms" }, speed).joinToString(" · ")
-                            Text("Gemma terakhir · ${status.engine.title}\n$timing",
-                                style = MaterialTheme.typography.bodySmall)
-                            if ((status.thermalStatus ?: 0) >= PowerManager.THERMAL_STATUS_MODERATE)
-                                Text("Perangkat panas · cadangan halaman dibatasi", style = MaterialTheme.typography.bodySmall)
-                            status.fallback?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                        }
-                        val received = model.received
-                        model.error?.let { Text(it, color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(top = 8.dp)) }
-                        model.status?.let { Text(it, style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(top = 8.dp)) }
-                        when {
-                            model.deleting || mlDeleting -> Text("Menghapus model…", Modifier.padding(vertical = 12.dp))
-                            received != null || model.paused -> {
-                                val bytes = received ?: 0L
-                                val fraction = (bytes.toDouble() / TRANSLATION_MODEL_BYTES).toFloat().coerceIn(0f, 1f)
-                                LinearProgressIndicator(progress = { fraction },
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp))
-                                Text("Gemma · ${(fraction * 100).toInt()}% · ${bytes / 1_000_000} MB")
-                                Row {
-                                    if (model.paused) TextButton(onClick = ::downloadOffline) { Text("Lanjutkan") }
-                                    else TextButton(onClick = translator.model::pause) { Text("Jeda") }
-                                    TextButton(onClick = translator.model::cancel) { Text("Batalkan unduhan") }
-                                }
-                            }
-                            else -> {
-                                if (model.digest != null) Text("TranslateGemma siap digunakan.")
-                                if (model.digest == null || (canDownloadMl && !mlReady)) {
-                                    Button(onClick = ::downloadOffline, enabled = !mlDownloading,
-                                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
-                                        Text(if (model.digest == null) "Unduh model" else "Unduh paket bahasa")
-                                    }
-                                }
-                            }
-                        }
-                        if (!model.deleting && !mlDeleting && !mlDownloading &&
-                            received == null && !model.paused && (model.digest != null || mlInstalled)) {
-                            TextButton(onClick = { confirmDelete = true },
-                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
-                                Text("Hapus model")
-                            }
-                        }
+                    }
+                    mlDownloading -> TranslationLabel("Mengunduh paket bahasa…", 13, Modifier.padding(top = 12.dp))
+                    !installed -> Button(onClick = ::downloadOffline, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                        TranslationLabel(if (model.digest == null) "Unduh model" else "Unduh paket bahasa", 14, bold = true)
+                    }
+                }
+                if (!model.deleting && !mlDeleting && !mlDownloading &&
+                    received == null && !model.paused && (model.digest != null || mlInstalled)) {
+                    TextButton(onClick = { confirmDelete = true },
+                        modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 9.dp),
+                        colors = ButtonDefaults.textButtonColors(contentColor = TranslationError)) {
+                        Icon(Icons.Rounded.DeleteOutline, null, modifier = Modifier.size(19.dp))
+                        Spacer(Modifier.width(9.dp))
+                        TranslationLabel("Hapus model", 14, color = TranslationError)
                     }
                 }
             }
@@ -268,6 +276,36 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
             }
         }) { Text("Hapus") } },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Batal") } })
+}
+
+private val TranslationPanel = Color(0xFF191E32)
+private val TranslationInk = Color(0xFFF6F5FF)
+private val TranslationMuted = Color(0xFFBAC2DC)
+private val TranslationError = Color(0xFFF897AA)
+
+private fun Modifier.translationGlass(radius: Int, vivid: Boolean = false): Modifier {
+    val shape = RoundedCornerShape(radius.dp)
+    val colors = if (vivid) listOf(Color(0xFF465778), Color(0xFF292853), Color(0xFF5343BC))
+        else listOf(Color(0xFF303950), Color(0xFF1E253D), Color(0xFF302961))
+    return background(Brush.linearGradient(colors), shape)
+        .border(1.dp, Brush.linearGradient(listOf(Color(0xFF606C98), Color(0xFF30354E), Color(0xFF6654B4))), shape)
+}
+
+@Composable
+private fun TranslationLabel(text: String, size: Int, modifier: Modifier = Modifier,
+    bold: Boolean = false, color: Color = TranslationInk, align: TextAlign? = null) {
+    Text(text, modifier, color = color, fontFamily = FontFamily.SansSerif, fontSize = size.sp,
+        fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal, textAlign = align)
+}
+
+@Composable
+private fun TranslationLanguageButton(text: String, modifier: Modifier, click: () -> Unit) {
+    Surface(onClick = click, modifier = modifier.heightIn(min = 48.dp),
+        shape = RoundedCornerShape(15.dp), color = Color(0xFF121626)) {
+        Box(Modifier.padding(horizontal = 6.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+            TranslationLabel(text, 15, bold = true, align = TextAlign.Center)
+        }
+    }
 }
 
 @Composable

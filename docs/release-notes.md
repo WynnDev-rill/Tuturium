@@ -1,3 +1,8 @@
+## Tuturium 1.3.47
+
+- Panel Terjemahan memakai tampilan ringkas dengan dua pilihan bahasa, kartu model, dan status pemasangan.
+- TranslateGemma memprioritaskan NPU Hexagon HVX. CPU lalu GPU tersedia sebagai cadangan otomatis.
+
 ## Tuturium 1.3.46
 
 - Model Offline Terjemahan menggabungkan TranslateGemma dan ML Kit dalam satu kartu. Paket terpasang langsung tersedia untuk dokumen dengan terjemahan aktif.

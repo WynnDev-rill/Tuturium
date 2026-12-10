@@ -47,18 +47,6 @@ internal class Translation private constructor(private val context: Context) {
     // Publish only real worker activity, not merely an incomplete viewport.
     private val workingMutable = MutableStateFlow<TranslationRequest?>(null)
     val working = workingMutable.asStateFlow()
-    private val engineMutable = MutableStateFlow(
-        TranslationEngine.entries.firstOrNull { it.name == prefs.getString("engine", null) } ?: TranslationEngine.CPU
-    )
-    val engine = engineMutable.asStateFlow()
-    private val engineStatusMutable = MutableStateFlow<TranslationEngineStatus?>(null)
-    val engineStatus = engineStatusMutable.asStateFlow()
-
-    fun selectEngine(value: TranslationEngine) {
-        prefs.edit().putString("engine", value.name).apply()
-        engineMutable.value = value
-    }
-
     fun generatedTokens(): Int? =
         if (nativeActive) runCatching { NativeTranslation.generatedTokens() }.getOrNull() else null
 
@@ -76,7 +64,6 @@ internal class Translation private constructor(private val context: Context) {
     private var idle: Job? = null
     private var handle = 0L
     private var loadedModel: String? = null
-    private var engineSetting: TranslationEngine? = null
     private var activeEngine = TranslationEngine.CPU
     private val interruptedEngine = prefs.getString("engineStarting", null)
     private val failedEngines = mutableSetOf<TranslationEngine>()
@@ -381,16 +368,16 @@ internal class Translation private constructor(private val context: Context) {
         context.getSystemService(ActivityManager::class.java).getMemoryInfo(it)
     }
 
-    private fun openEngine(setting: TranslationEngine, workers: Int, ticket: Long,
+    private fun openEngine(workers: Int, ticket: Long,
         job: kotlin.coroutines.CoroutineContext, digest: String,
-        forcedFallback: String? = null) {
+        candidates: List<TranslationEngine> = TranslationEngine.loadOrder, fallbackReason: String? = null) {
         val memory = memoryInfo()
         val modelBytes = TRANSLATION_MODEL_BYTES
         if (memory.lowMemory || memory.availMem < modelBytes + 520_000_000L)
             throw TranslationUnavailable("Memori perangkat tidak cukup. Tutup aplikasi lain dan coba lagi.")
         val thermal = thermalStatus()
-        var fallback = forcedFallback
-        for (candidate in (if (forcedFallback == null) setting.candidates() else listOf(TranslationEngine.CPU))) {
+        var fallback = fallbackReason
+        for (candidate in candidates) {
             job.ensureActive()
             val accelerated = candidate != TranslationEngine.CPU
             if (accelerated) {
@@ -421,21 +408,17 @@ internal class Translation private constructor(private val context: Context) {
             }
             if (handle != 0L) {
                 loadedModel = digest
-                engineSetting = setting
                 if (activeEngine != candidate) inferenceMsPerChar = null
                 activeEngine = candidate
                 val elapsed = SystemClock.elapsedRealtime() - start
-                engineStatusMutable.value = TranslationEngineStatus(candidate, elapsed, thermal, fallback)
                 android.util.Log.i("TuturiumTranslate",
-                    "engine=${candidate.name} modelLoadMs=$elapsed availableMb=${memory.availMem / 1_000_000} thermal=$thermal")
+                    "engine=${candidate.name} modelLoadMs=$elapsed availableMb=${memory.availMem / 1_000_000} thermal=$thermal fallback=$fallback")
                 return
             }
             if (accelerated) prefs.edit().remove("engineStarting").commit()
             job.ensureActive()
-            if (accelerated) {
-                failedEngines += candidate
-                fallback = "${candidate.title} tidak dapat dimulai."
-            }
+            if (accelerated) failedEngines += candidate
+            fallback = "${candidate.title} tidak dapat dimulai."
         }
         throw TranslationUnavailable("Model TranslateGemma tidak dapat dimuat. Periksa ruang dan memori perangkat.")
     }
@@ -516,26 +499,12 @@ internal class Translation private constructor(private val context: Context) {
                         nativeActive = true
                         job.ensureActive()
                         val workers = if (hot()) 1 else minOf(3, Runtime.getRuntime().availableProcessors())
-                        val setting = engineMutable.value
-                        if (handle != 0L && (engineSetting != setting || loadedModel != digest)) closeEngine()
+                        if (handle != 0L && loadedModel != digest) closeEngine()
                         val gemmaDigest = checkNotNull(digest)
-                        if (handle == 0L) openEngine(setting, workers, ticket, job, gemmaDigest)
+                        if (handle == 0L) openEngine(workers, ticket, job, gemmaDigest)
                         val start = SystemClock.elapsedRealtime()
                         val candidate = try {
-                            try {
-                                translate(input.text, prefix, suffix, workers, ticket)
-                            } catch (error: IllegalStateException) {
-                                job.ensureActive()
-                                if (activeEngine == TranslationEngine.CPU) throw error
-                                val failed = activeEngine
-                                val reason = error.message ?: "Inferensi gagal."
-                                android.util.Log.w("TuturiumTranslate",
-                                    "engine=$failed tokens=${NativeTranslation.generatedTokens()} reason=$reason")
-                                failedEngines += failed
-                                closeEngine()
-                                openEngine(setting, workers, ticket, job, gemmaDigest, "${failed.title}: $reason")
-                                translate(input.text, prefix, suffix, workers, ticket)
-                            }
+                            translateWithRecovery(input.text, prefix, workers, ticket, gemmaDigest, job)
                         } catch (error: IllegalStateException) {
                             job.ensureActive()
                             throw TranslationUnavailable("Mesin terjemahan gagal pada bagian ${index + 1}. Coba lagi.")
@@ -547,9 +516,6 @@ internal class Translation private constructor(private val context: Context) {
                         val elapsed = SystemClock.elapsedRealtime() - start
                         val (prefillMs, decodeMs, promptTokens, outputTokens) = NativeTranslation.timings(handle)
                         val thermal = thermalStatus()
-                        engineStatusMutable.value = engineStatusMutable.value?.copy(
-                            thermalStatus = thermal, prefillMs = prefillMs,
-                            decodeMs = decodeMs, generatedTokens = outputTokens)
                         android.util.Log.d("TuturiumTranslate",
                             "page=${request.page} block=$index engine=$activeEngine inferenceMs=$elapsed " +
                                 "prefillMs=$prefillMs promptTokens=$promptTokens decodeMs=$decodeMs " +
@@ -568,6 +534,29 @@ internal class Translation private constructor(private val context: Context) {
             }
         } finally {
             nativeActive = false
+        }
+    }
+
+    private fun translateWithRecovery(text: String, prefix: ByteArray, workers: Int, ticket: Long,
+        digest: String, job: kotlin.coroutines.CoroutineContext): String {
+        return try {
+            translate(text, prefix, suffix, workers, ticket)
+        } catch (error: Exception) {
+            if (error !is IllegalStateException && error !is java.nio.charset.CharacterCodingException) throw error
+            job.ensureActive()
+            val failed = activeEngine
+            val next = failed.nextCandidates()
+            if (next.isEmpty()) throw error
+            val reason = error.message ?: "Inferensi gagal."
+            android.util.Log.w("TuturiumTranslate",
+                "engine=$failed tokens=${NativeTranslation.generatedTokens()} reason=$reason")
+            if (failed != TranslationEngine.CPU) {
+                failedEngines += failed
+                prefs.edit().remove("engineStarting").commit()
+            }
+            closeEngine()
+            openEngine(workers, ticket, job, digest, next, "${failed.title}: $reason")
+            translateWithRecovery(text, prefix, workers, ticket, digest, job)
         }
     }
 
