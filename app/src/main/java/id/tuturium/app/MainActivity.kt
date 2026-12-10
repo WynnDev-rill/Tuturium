@@ -470,7 +470,7 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun open(id: String) {
+    fun open(id: String, onOpened: () -> Unit = {}) {
         if (savingBookId != null) return
         if (reader?.id == id && content != null) return
         openJob?.cancel()
@@ -488,6 +488,7 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
                 content = document
                 readerPace = newReaderPace()
                 reader = book
+                onOpened()
             }
         }
     }
@@ -641,6 +642,33 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) { library.delete(book.id) }
             BookActions.remove(app, book.id)
             refresh()
+        }
+    }
+
+    private val coverRevisions = androidx.compose.runtime.mutableStateMapOf<String, Int>()
+    private val savingCovers = mutableSetOf<String>()
+
+    internal fun coverRevision(id: String): Int = coverRevisions[id] ?: 0
+
+    internal fun changeCover(id: String, image: Uri?) {
+        if (!savingCovers.add(id)) return
+        viewModelScope.launch {
+            try {
+                safe("Sampul tidak dapat disimpan") {
+                    withContext(Dispatchers.IO) {
+                        val bitmap = image?.let { BookCovers.decodeSelected(app, it) }
+                        try {
+                            library.setCover(id, bitmap)
+                        } finally {
+                            bitmap?.recycle()
+                        }
+                    }
+                    coverRevisions[id] = coverRevision(id) + 1
+                    status = if (image == null) "Sampul dihapus." else "Sampul disimpan di perangkat."
+                }
+            } finally {
+                savingCovers.remove(id)
+            }
         }
     }
 

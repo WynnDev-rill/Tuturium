@@ -239,6 +239,12 @@ class Library private constructor(context: Context) :
         eraseBook(id, trashOnly = false)
     }
 
+    @Synchronized
+    internal fun setCover(id: String, bitmap: android.graphics.Bitmap?) {
+        check(book(id) != null) { "Dokumen tidak ditemukan." }
+        BookCovers.write(appContext, id, bitmap)
+    }
+
     private fun eraseBook(id: String, trashOnly: Boolean): Boolean {
         val db = writableDatabase
         val removed: Boolean
@@ -256,6 +262,7 @@ class Library private constructor(context: Context) :
         }
         if (removed) {
             documentFile(id).delete()
+            runCatching { BookCovers.write(appContext, id, null) }
             File(folder, "$id.pdf").delete()
             File(appContext.cacheDir, "shared/Tuturium-$id.txt").delete()
             PdfMarginStore.write(appContext, id, PdfMarginSettings())
