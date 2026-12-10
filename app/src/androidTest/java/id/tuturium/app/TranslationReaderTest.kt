@@ -100,6 +100,29 @@ class TranslationReaderTest {
         }
     }
 
+    @Test fun changingEitherLanguageRequestsOnlyMlKitPacks() {
+        val translator = Translation.get(compose.activity)
+        val id = "automatic-language-packs-test"
+        compose.runOnIdle {
+            val modelBefore = translator.model.state.value
+            try {
+                val initial = TranslationSettings(target = "fr", sourceOverride = "fr")
+                translator.write(id, initial)
+                assertNull(translator.languagePackDownloads.value["fr" to "fr"])
+
+                val newTarget = initial.copy(target = "de")
+                translator.write(id, newTarget)
+                assertTrue(("fr" to "de") in translator.languagePackDownloads.value)
+
+                translator.write(id, newTarget.copy(sourceOverride = "es"))
+                assertTrue(("es" to "de") in translator.languagePackDownloads.value)
+                assertEquals(modelBefore, translator.model.state.value)
+            } finally {
+                translator.write(id, TranslationSettings())
+            }
+        }
+    }
+
     @Test fun manualSourceAndNativeAbiLoadWithoutModelDownload() = runBlocking {
         val context = compose.activity
         val translator = Translation.get(context)

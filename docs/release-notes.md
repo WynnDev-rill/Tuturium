@@ -1,3 +1,8 @@
+## Tuturium 1.3.49
+
+- Perubahan bahasa sumber atau tujuan otomatis menyiapkan paket bahasa ML Kit yang diperlukan. Paket yang tersimpan langsung dipakai.
+- Unduhan paket berlanjut setelah panel ditutup. Panel menampilkan progres dan menyediakan **Coba lagi** jika gagal. TranslateGemma tidak diunduh ulang saat bahasa diganti.
+
 ## Tuturium 1.3.48
 
 - Gemma dan ML Kit dapat menerjemahkan blok berbeda secara bersamaan. Jatah minimum ML Kit naik dari 20% hingga 40% sesuai suhu ketika paket bahasa siap.

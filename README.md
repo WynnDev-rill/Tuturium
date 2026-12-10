@@ -113,7 +113,7 @@ Buka **Opsi pembaca → Terjemahan** untuk mengaktifkannya pada dokumen, memilih
 
 Bobot model diunduh terpisah dari APK dan diverifikasi terhadap ukuran serta SHA-256 revisinya. PDF dan Teks berbagi hasil yang dikerjakan per blok dalam satu halaman. TTS dapat mulai setelah blok bacaan siap; hasil yang sudah selesai disimpan untuk percobaan ulang. PDF tetap dirender dari dokumen asli tanpa panel tambahan; hasil lengkap bisa dibuka di mode Teks. [Model GGUF](https://huggingface.co/bullerwins/translategemma-4b-it-GGUF) · [TranslateGemma](https://developers.googleblog.com/en/translategemma/) · [llama.cpp](https://github.com/ggml-org/llama.cpp/tree/b13093)
 
-Panel **Terjemahan** menampilkan paket model offline dan ukuran file TranslateGemma. TranslateGemma mencoba NPU Hexagon HVX, CPU, lalu GPU Adreno saat memuat engine. Saat inferensi gagal, blok yang sama dicoba pada mesin berikutnya. ML Kit tetap menangani blok yang ditetapkan untuk paket bahasa offline.
+Panel **Terjemahan** menampilkan paket model offline dan ukuran file TranslateGemma. TranslateGemma mencoba NPU Hexagon HVX, CPU, lalu GPU Adreno saat memuat engine. Saat inferensi gagal, blok yang sama dicoba pada mesin berikutnya. ML Kit menangani blok yang ditetapkan untuk paket bahasa offline. Saat bahasa sumber atau tujuan diganti, paket yang diperlukan akan diunduh otomatis jika belum tersedia. Paket yang tersimpan langsung dipakai dan TranslateGemma dapat digunakan kembali dari unduhan sebelumnya.
 
 Logcat `TuturiumTranslate` menunjukkan mesin yang benar-benar dipakai, waktu inferensi, dan status panas Android tanpa menyertakan isi buku.
 

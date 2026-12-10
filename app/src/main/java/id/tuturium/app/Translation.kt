@@ -39,6 +39,8 @@ internal data class TranslationRequest(
 
 internal class TranslationUnavailable(message: String) : Exception(message)
 
+internal enum class LanguagePackStatus { DOWNLOADING, READY, FAILED }
+
 internal class Translation private constructor(private val context: Context) {
     private val app = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val worker = Mutex()
@@ -74,6 +76,9 @@ internal class Translation private constructor(private val context: Context) {
     private val power = context.getSystemService(PowerManager::class.java)
     val model = TranslationModel(context, ::unload)
     val mlKit = MlKitTranslation()
+    private val languagePackWorker = Mutex()
+    private val languagePackDownloadsMutable = MutableStateFlow<Map<Pair<String, String>, LanguagePackStatus>>(emptyMap())
+    val languagePackDownloads = languagePackDownloadsMutable.asStateFlow()
 
     private data class Progress(
         val page: TranslatedPage? = null,
@@ -113,11 +118,40 @@ internal class Translation private constructor(private val context: Context) {
     }
 
     fun write(id: String, value: TranslationSettings) {
+        val previous = read(id)
         prefs.edit().putBoolean("$id.enabled", value.enabled && value.sourceOverride != null).putString("$id.target", value.target)
             .putString("$id.source", value.sourceOverride).apply()
         releaseAudio()
         cancelPending()
         changesMutable.value++
+        if (previous.sourceOverride != value.sourceOverride || previous.target != value.target) {
+            downloadLanguagePacks(value.sourceOverride, value.target)
+        }
+    }
+
+    fun downloadLanguagePacks(source: String?, target: String) {
+        if (source == null || source == target || !mlKit.supports(source, target)) return
+        val pair = source to target
+        if (languagePackDownloadsMutable.value[pair] == LanguagePackStatus.DOWNLOADING) return
+        languagePackDownloadsMutable.value += pair to LanguagePackStatus.DOWNLOADING
+        app.launch {
+            var status = LanguagePackStatus.FAILED
+            try {
+                languagePackWorker.withLock {
+                    if (!mlKit.ready(source, target)) {
+                        mlKit.download(source, target)
+                        languagePacksReady()
+                    }
+                    status = LanguagePackStatus.READY
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep the error on this language pair so another selection can proceed.
+            } finally {
+                languagePackDownloadsMutable.value += pair to status
+            }
+        }
     }
 
     fun name(code: String): String = Locale.forLanguageTag(code).getDisplayLanguage(Locale.forLanguageTag("id"))
@@ -311,12 +345,16 @@ internal class Translation private constructor(private val context: Context) {
 
     suspend fun deleteLanguagePacks() {
         try {
-            worker.withLock {
-                withContext(Dispatchers.IO) {
-                    mlKit.close()
-                    mlKit.deletePackages()
-                    cacheDir.deleteRecursively()
+            languagePackWorker.withLock {
+                worker.withLock {
+                    withContext(Dispatchers.IO) {
+                        mlKit.close()
+                        mlKit.deletePackages()
+                        cacheDir.deleteRecursively()
+                    }
                 }
+                languagePackDownloadsMutable.value = languagePackDownloadsMutable.value
+                    .filterValues { it == LanguagePackStatus.DOWNLOADING }
             }
         } finally {
             modelChanged()
