@@ -1,0 +1,55 @@
+package id.tuturium.app
+
+import com.google.android.gms.tasks.Task
+import com.google.mlkit.common.model.RemoteModelManager
+import com.google.mlkit.nl.translate.TranslateLanguage
+import com.google.mlkit.nl.translate.TranslateRemoteModel
+import com.google.mlkit.nl.translate.Translation as MlTranslation
+import com.google.mlkit.nl.translate.TranslatorOptions
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+internal class MlKitTranslation {
+    fun supports(source: String, target: String): Boolean =
+        TranslateLanguage.fromLanguageTag(source) != null && TranslateLanguage.fromLanguageTag(target) != null
+
+    private fun client(source: String, target: String) = MlTranslation.getClient(
+        TranslatorOptions.Builder()
+            .setSourceLanguage(TranslateLanguage.fromLanguageTag(source)
+                ?: throw TranslationUnavailable("Bahasa sumber belum didukung ML Kit."))
+            .setTargetLanguage(TranslateLanguage.fromLanguageTag(target)
+                ?: throw TranslationUnavailable("Bahasa tujuan belum didukung ML Kit."))
+            .build()
+    )
+
+    suspend fun ready(source: String, target: String): Boolean {
+        if (!supports(source, target)) return false
+        val manager = RemoteModelManager.getInstance()
+        return listOf(source, target).mapNotNull(TranslateLanguage::fromLanguageTag).distinct()
+            .all { language ->
+                language == TranslateLanguage.ENGLISH ||
+                    manager.isModelDownloaded(TranslateRemoteModel.Builder(language).build()).awaitResult()
+            }
+    }
+
+    suspend fun download(source: String, target: String) {
+        client(source, target).use { it.downloadModelIfNeeded().awaitResult() }
+    }
+
+    suspend fun translate(text: String, source: String, target: String): String =
+        client(source, target).use { it.translate(text).awaitResult() }.trim().ifBlank {
+            throw TranslationUnavailable("ML Kit menghasilkan terjemahan kosong.")
+        }
+}
+
+private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { continuation ->
+    addOnCompleteListener { task ->
+        if (!continuation.isActive) return@addOnCompleteListener
+        when {
+            task.isSuccessful -> continuation.resume(task.result)
+            task.isCanceled -> continuation.cancel()
+            else -> continuation.resumeWithException(task.exception ?: IllegalStateException("ML Kit gagal."))
+        }
+    }
+}

@@ -28,6 +28,8 @@ internal object NativeTranslation {
     init { System.loadLibrary("tuturium_translation") }
     external fun epoch(): Long
     external fun cancel()
+    external fun inspectGguf(path: String): Array<String>?
+    external fun chatPrompt(handle: Long, message: ByteArray): ByteArray?
     external fun generatedTokens(): Int
     external fun open(path: String, threads: Int, ticket: Long, engine: Int, backendDirectory: String?): Long
     external fun close(handle: Long)
