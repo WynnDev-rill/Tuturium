@@ -5,6 +5,19 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class GgufProfileTest {
+    @Test fun officialVoxFileBypassesTheGeneralGgufParser() {
+        for (useVoxButton in listOf(false, true)) {
+            assertEquals(GgufProfile.VOXNEXUS, localGgufProfile(true, useVoxButton) {
+                error("The verified VoxNexus file reached the general parser")
+            })
+        }
+    }
+
+    @Test(expected = TranslationUnavailable::class)
+    fun incorrectFileInVoxPickerIsRejectedBeforeTheGeneralParser() {
+        localGgufProfile(false, true) { error("The VoxNexus picker reached the general parser") }
+    }
+
     @Test fun recognizeModelFamiliesFromMetadata() {
         assertEquals(GgufProfile.TRANSLATEGEMMA, translationProfile("gemma3", "TranslateGemma 4B", false))
         assertEquals(GgufProfile.HUNYUAN, translationProfile("hunyuan-dense", "HY-MT1.5-1.8B", true))

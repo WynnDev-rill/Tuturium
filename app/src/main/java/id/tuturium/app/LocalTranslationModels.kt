@@ -8,6 +8,7 @@ import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
 import java.io.FileInputStream
+import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -55,9 +56,14 @@ internal class LocalTranslationModels(private val context: Context, private val 
     private val errorMutable = MutableStateFlow<String?>(null)
     val error = errorMutable.asStateFlow()
 
-    fun add(uri: Uri, requiredProfile: GgufProfile? = null) {
-        if (busyMutable.value || files.value.any { it.uri == uri }) return
+    fun add(uri: Uri) = importFile(uri, null)
+
+    fun useVoxFile(uri: Uri, onSelected: () -> Unit) = importFile(uri, onSelected)
+
+    private fun importFile(uri: Uri, onVoxSelected: (() -> Unit)?) {
+        if (busyMutable.value) return
         errorMutable.value = null
+        if (onVoxSelected == null && files.value.any { it.uri == uri }) return
         busyMutable.value = true
         scope.launch {
             try {
@@ -68,23 +74,21 @@ internal class LocalTranslationModels(private val context: Context, private val 
                         val stat = Os.fstat(descriptor.fileDescriptor)
                         if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_size <= 0)
                             throw TranslationUnavailable("Simpan file GGUF secara lokal, lalu pilih dari penyimpanan HP.")
-                        val metadata = NativeTranslation.inspectGguf("/proc/self/fd/${descriptor.fd}")
-                            ?: throw TranslationUnavailable("File GGUF tidak valid atau terbagi ke beberapa file.")
-                        val profile = if (requiredProfile == GgufProfile.VOXNEXUS) {
-                            if (metadata[0] != "t5gemma2" || stat.st_size != VOX_BYTES ||
-                                sha256(descriptor) != VOX_SHA256)
-                                throw TranslationUnavailable("File tidak cocok dengan VoxNexus-MT 0.6B Q4_0 resmi. Periksa unduhan.")
-                            GgufProfile.VOXNEXUS
-                        } else translationProfile(metadata[0], metadata[1], metadata[2] == "1")
-                            ?: throw TranslationUnavailable("Model GGUF ini belum didukung untuk terjemahan.")
-                        if (requiredProfile != null && profile != requiredProfile)
-                            throw TranslationUnavailable("Pilih file ${requiredProfile.title} dari halaman model resmi.")
+                        val officialVox = stat.st_size == VOX_BYTES && sha256(descriptor) == VOX_SHA256
+                        val profile = localGgufProfile(officialVox, onVoxSelected != null) {
+                            val metadata = RandomAccessFile("/proc/self/fd/${descriptor.fd}", "r").use(::readGgufMetadata)
+                            val identity = metadata.identity.ifBlank { name }
+                            val supported = metadata.template?.let { NativeTranslation.supportsChatTemplate(it.toByteArray()) } ?: false
+                            translationProfile(metadata.architecture, identity, supported)
+                                ?: throw TranslationUnavailable("Model GGUF ini belum didukung untuk terjemahan.")
+                        }
                         val original = LocalGguf(UUID.randomUUID().toString(), uri, name, profile, stat.st_size, stat.st_mtime)
                         resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         original
                     } ?: throw TranslationUnavailable("File tidak dapat dibuka.")
                 }
-                save(files.value + item)
+                save(files.value.filterNot { it.uri == uri } + item)
+                if (onVoxSelected != null && select(item.id)) onVoxSelected()
             } catch (error: Exception) {
                 errorMutable.value = (error as? TranslationUnavailable)?.message
                     ?: "File GGUF tidak dapat diakses. Pilih file lokal dan coba lagi."
@@ -165,4 +169,13 @@ internal class LocalTranslationModels(private val context: Context, private val 
         private const val VOX_BYTES = 362_850_848L
         private const val VOX_SHA256 = "8e5bb02399d158d5d4ddf0f9a705115b60d8c2af4f301de43d2bcea7e2b9cd97"
     }
+}
+
+// The verified release targets the isolated VoxNexus runtime.
+internal fun localGgufProfile(officialVox: Boolean, requireVox: Boolean,
+    inspectGeneral: () -> GgufProfile): GgufProfile = when {
+    officialVox -> GgufProfile.VOXNEXUS
+    requireVox -> throw TranslationUnavailable(
+        "Ukuran atau SHA-256 file berbeda dari VoxNexus-MT 0.6B Q4_0 resmi.")
+    else -> inspectGeneral()
 }

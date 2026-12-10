@@ -1,3 +1,8 @@
+## Tuturium 1.3.45
+
+- File resmi VoxNexus diverifikasi berdasarkan ukuran dan SHA-256, lalu dipakai oleh runtime khusus VoxNexus. Pilih file di HP untuk mengaktifkannya langsung.
+- Impor GGUF mengenali model dari metadata, dengan pesan terpisah untuk file terpecah, arsitektur yang belum didukung, dan kegagalan pemuatan.
+
 ## Tuturium 1.3.44
 
 - Tambahkan opsi VoxNexus-MT 0.6B Q4_0. Tautan unduh membuka halaman Hugging Face resmi untuk login dan persetujuan lisensi. Setelah file dipasang, terjemahan berjalan offline lewat CPU ARM64.

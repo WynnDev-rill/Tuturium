@@ -60,7 +60,7 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
         uri?.let(translator.localModels::add)
     }
     val voxPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { translator.localModels.add(it, GgufProfile.VOXNEXUS) }
+        uri?.let { translator.localModels.useVoxFile(it, onDelete) }
     }
     var voxLinkError by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -186,18 +186,18 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
                     Text("VoxNexus-MT 0.6B", style = MaterialTheme.typography.titleMedium)
                     Text("Q4_0 · sekitar 363 MB · CPU ARM64", style = MaterialTheme.typography.bodySmall,
                         color = SpeechifyMuted)
-                    Text("Masuk ke Hugging Face dan setujui lisensi untuk mengunduh model.",
+                    Text("Sudah punya file? Pilih dari folder Unduhan untuk langsung memakai VoxNexus.",
                         style = MaterialTheme.typography.bodySmall)
                     Row {
+                        TextButton(onClick = { voxPicker.launch(arrayOf("*/*")) }, enabled = !importing) {
+                            Text("Pilih file di HP")
+                        }
                         TextButton(onClick = {
                             voxLinkError = runCatching {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(
                                     "https://huggingface.co/voxnexusai/VoxNexus-MT-0.6B-GGUF/blob/e5c0ab2c6e19fe5964a72e528474d7a5d388b95d/VoxNexus-MT-0.6B-Q4_0.gguf")))
                             }.isFailure
-                        }) { Text("Unduh di Hugging Face") }
-                        TextButton(onClick = { voxPicker.launch(arrayOf("*/*")) }, enabled = !importing) {
-                            Text("Pasang file")
-                        }
+                        }) { Text("Belum punya file?") }
                     }
                     if (voxLinkError) Text("Halaman Hugging Face tidak dapat dibuka.", color = MaterialTheme.colorScheme.error)
                 }

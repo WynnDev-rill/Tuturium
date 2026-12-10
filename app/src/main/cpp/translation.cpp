@@ -1,6 +1,5 @@
 #include <jni.h>
 #include <llama.h>
-#include <gguf.h>
 #include <ggml-backend.h>
 #if defined(__aarch64__)
 #include <android/log.h>
@@ -77,21 +76,6 @@ std::string render_chat(const char *format, const char *instruction) {
     return result;
 }
 
-const char *gguf_string(const gguf_context *model, const char *key) {
-    const auto index = gguf_find_key(model, key);
-    return index >= 0 && gguf_get_kv_type(model, index) == GGUF_TYPE_STRING
-        ? gguf_get_val_str(model, index) : "";
-}
-
-std::string ascii_metadata(const char *value) {
-    std::string result;
-    for (; *value && result.size() < 512; ++value) {
-        const auto c = static_cast<unsigned char>(*value);
-        result.push_back(c >= 32 && c < 127 ? char(c) : ' ');
-    }
-    return result;
-}
-
 void fail(JNIEnv *env, const char *type, const char *message) {
     const auto klass = env->FindClass(type);
     if (klass) env->ThrowNew(klass, message);
@@ -125,30 +109,10 @@ void decode(Session &session, llama_token *tokens, int count) {
 extern "C" JNIEXPORT jlong JNICALL
 Java_id_tuturium_app_NativeTranslation_epoch(JNIEnv *, jobject) { return epoch.load(); }
 
-extern "C" JNIEXPORT jobjectArray JNICALL
-Java_id_tuturium_app_NativeTranslation_inspectGguf(JNIEnv *env, jobject, jstring path) {
-    const char *filename = env->GetStringUTFChars(path, nullptr);
-    if (!filename) return nullptr;
-    std::unique_ptr<gguf_context, decltype(&gguf_free)> model(
-        gguf_init_from_file(filename, {true, nullptr}), gguf_free);
-    env->ReleaseStringUTFChars(path, filename);
-    if (!model || gguf_get_n_tensors(model.get()) == 0) return nullptr;
-    const auto part_count = gguf_find_key(model.get(), "split.count");
-    if (part_count >= 0 && (gguf_get_kv_type(model.get(), part_count) != GGUF_TYPE_UINT16 ||
-        gguf_get_val_u16(model.get(), part_count) > 1)) return nullptr;
-    const auto type = std::string(gguf_string(model.get(), "general.type"));
-    if (!type.empty() && type != "model") return nullptr;
-    const auto architecture = ascii_metadata(gguf_string(model.get(), "general.architecture"));
-    const auto identity = ascii_metadata(gguf_string(model.get(), "general.name")) + " " +
-        ascii_metadata(gguf_string(model.get(), "general.basename")) + " " +
-        ascii_metadata(gguf_string(model.get(), "general.finetune"));
-    const bool supported = !render_chat(gguf_string(model.get(), "tokenizer.chat_template"), "TUTURIUM_TEXT").empty();
-    const auto result = env->NewObjectArray(3, env->FindClass("java/lang/String"), nullptr);
-    if (!result) return nullptr;
-    env->SetObjectArrayElement(result, 0, env->NewStringUTF(architecture.c_str()));
-    env->SetObjectArrayElement(result, 1, env->NewStringUTF(identity.c_str()));
-    env->SetObjectArrayElement(result, 2, env->NewStringUTF(supported ? "1" : "0"));
-    return result;
+extern "C" JNIEXPORT jboolean JNICALL
+Java_id_tuturium_app_NativeTranslation_supportsChatTemplate(JNIEnv *env, jobject, jbyteArray format) {
+    const auto value = bytes(env, format);
+    return !render_chat(value.c_str(), "TUTURIUM_TEXT").empty();
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
