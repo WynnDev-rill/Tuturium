@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -338,8 +339,12 @@ internal class Translation private constructor(private val context: Context) {
     private fun hot(): Boolean = (thermalStatus() ?: 0) >= PowerManager.THERMAL_STATUS_MODERATE
 
     private fun closeEngine() {
-        if (handle != 0L) NativeTranslation.close(handle)
+        closeGemma()
         mlKit.close()
+    }
+
+    private fun closeGemma() {
+        if (handle != 0L) NativeTranslation.close(handle)
         handle = 0
         loadedModel = null
     }
@@ -460,81 +465,113 @@ internal class Translation private constructor(private val context: Context) {
         }
         android.util.Log.d("TuturiumTranslate",
             "page=${request.page} prepareMs=${SystemClock.elapsedRealtime() - prepareStart}")
-        // Publish the actual page denominator before the first block finishes.
+        val needed = priority.value
+        val urgentIndex = if (needed?.urgent == true) inputs.indexOfFirst { it.contains(needed.word) } else -1
+        val routes = planOfflineTranslation(
+            inputs.mapIndexed { index, input -> input.text.takeIf { outputs[index] == null } },
+            sameLanguage = from == to, gemmaReady = digest != null, mlKitReady = mlReady,
+            urgentIndex = urgentIndex, minimumMlPercent = mlKitMinimumPercent(thermalStatus())
+        )
+        routes.forEachIndexed { index, route ->
+            if (route == OfflineTranslationRoute.ORIGINAL) outputs[index] = inputs[index].text
+        }
         snapshot()
-        val job = kotlin.coroutines.coroutineContext
+        if (OfflineTranslationRoute.MISSING in routes)
+            throw TranslationUnavailable("Unduh Model Offline Terjemahan di panel Terjemahan.")
+
+        val publishLock = Mutex()
         val prefix by lazy { prompt(from, to).toByteArray() }
-        try {
-            while (true) {
+        suspend fun process(route: OfflineTranslationRoute) {
+            val remaining = routes.indices.filter { routes[it] == route }.toMutableList()
+            val job = kotlinx.coroutines.currentCoroutineContext()
+            while (remaining.isNotEmpty()) {
                 job.ensureActive()
                 val pivot = priority.value?.let { wanted -> inputs.indexOfFirst { it.contains(wanted.word) } } ?: -1
-                val index = (pivot.coerceAtLeast(0) until inputs.size).firstOrNull { outputs[it] == null }
-                    ?: outputs.indexOfFirst { it == null }.takeIf { it >= 0 }
-                    ?: break
-                val input = inputs[index]
-                val needed = priority.value
-                val urgent = needed?.urgent == true && input.contains(needed.word)
-                val route = offlineTranslationRoute(input.text, from == to, digest != null, mlReady, urgent)
-                val output = when (route) {
-                    OfflineTranslationRoute.ORIGINAL -> input.text
-                    OfflineTranslationRoute.MISSING ->
-                        throw TranslationUnavailable("Unduh Model Offline Terjemahan di panel Terjemahan.")
-                    OfflineTranslationRoute.ML_KIT -> {
-                        val start = SystemClock.elapsedRealtime()
-                        val translated = mlKit.translate(input.text, from, to)
+                val index = remaining.firstOrNull { it >= pivot } ?: remaining.first()
+                remaining.remove(index)
+                val text = inputs[index].text
+                val output = if (route == OfflineTranslationRoute.ML_KIT) {
+                    val start = SystemClock.elapsedRealtime()
+                    mlKit.translate(text, from, to).also {
                         android.util.Log.d("TuturiumTranslate",
                             "page=${request.page} block=$index engine=MLKit inferenceMs=${SystemClock.elapsedRealtime() - start}")
-                        translated
                     }
-                    OfflineTranslationRoute.GEMMA -> {
-                        if (memoryInfo().lowMemory) {
-                            closeEngine()
-                            throw TranslationUnavailable("Memori perangkat tidak cukup. Tutup aplikasi lain dan coba lagi.")
-                        }
-                        val ticket = try {
-                            NativeTranslation.epoch()
-                        } catch (error: LinkageError) {
-                            throw TranslationUnavailable("Mesin TranslateGemma tidak tersedia di versi aplikasi ini.")
-                        }
-                        nativeActive = true
-                        job.ensureActive()
-                        val workers = if (hot()) 1 else minOf(3, Runtime.getRuntime().availableProcessors())
-                        if (handle != 0L && loadedModel != digest) closeEngine()
-                        val gemmaDigest = checkNotNull(digest)
-                        if (handle == 0L) openEngine(workers, ticket, job, gemmaDigest)
-                        val start = SystemClock.elapsedRealtime()
-                        val candidate = try {
-                            translateWithRecovery(input.text, prefix, workers, ticket, gemmaDigest, job)
-                        } catch (error: IllegalStateException) {
-                            job.ensureActive()
-                            throw TranslationUnavailable("Mesin terjemahan gagal pada bagian ${index + 1}. Coba lagi.")
-                        } catch (error: java.nio.charset.CharacterCodingException) {
-                            throw TranslationUnavailable("Teks terjemahan bagian ${index + 1} tidak valid. Coba lagi.")
-                        } finally {
-                            if (prefs.contains("engineStarting")) prefs.edit().remove("engineStarting").commit()
-                        }
-                        val elapsed = SystemClock.elapsedRealtime() - start
-                        val (prefillMs, decodeMs, promptTokens, outputTokens) = NativeTranslation.timings(handle)
-                        val thermal = thermalStatus()
-                        android.util.Log.d("TuturiumTranslate",
-                            "page=${request.page} block=$index engine=$activeEngine inferenceMs=$elapsed " +
-                                "prefillMs=$prefillMs promptTokens=$promptTokens decodeMs=$decodeMs " +
-                                "tokens=$outputTokens thermal=$thermal workers=$workers")
-                        val sample = elapsed.toDouble() / input.text.length.coerceAtLeast(1)
-                        inferenceMsPerChar = inferenceMsPerChar?.let { it * .7 + sample * .3 } ?: sample
-                        // A translated block may keep quotes, names, and excerpts in another language.
-                        // Do not reject the block or stop narration based on its language mixture.
-                        candidate
+                } else {
+                    try {
+                        translateGemma(text, prefix, checkNotNull(digest), request.page, index, job)
+                    } finally {
+                        nativeActive = false
                     }
                 }
-                job.ensureActive()
-                outputs[index] = output
-                snapshot()
-                writeCache(cache, outputs, prune = !cache.baseFile.exists() || outputs.none { it == null })
+                publishLock.withLock {
+                    job.ensureActive()
+                    outputs[index] = output
+                    snapshot()
+                    writeCache(cache, outputs, prune = !cache.baseFile.exists() || outputs.none { it == null })
+                }
             }
-        } finally {
-            nativeActive = false
         }
+
+        coroutineScope {
+            val gemmaJob = launch(start = CoroutineStart.LAZY) { process(OfflineTranslationRoute.GEMMA) }
+            launch {
+                try {
+                    process(OfflineTranslationRoute.ML_KIT)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    gemmaJob.cancel()
+                    if (nativeActive) NativeTranslation.cancel()
+                    throw error
+                }
+            }
+            gemmaJob.start()
+        }
+        if (routes.none { it == OfflineTranslationRoute.ML_KIT || it == OfflineTranslationRoute.GEMMA } &&
+            routes.any { it == OfflineTranslationRoute.ORIGINAL }) {
+            writeCache(cache, outputs, prune = true)
+        }
+    }
+
+    private fun translateGemma(text: String, prefix: ByteArray, digest: String, page: Int, index: Int,
+        job: kotlin.coroutines.CoroutineContext): String {
+        if (memoryInfo().lowMemory) {
+            closeGemma()
+            throw TranslationUnavailable("Memori perangkat tidak cukup. Tutup aplikasi lain dan coba lagi.")
+        }
+        val ticket = try {
+            NativeTranslation.epoch()
+        } catch (error: LinkageError) {
+            throw TranslationUnavailable("Mesin TranslateGemma tidak tersedia di versi aplikasi ini.")
+        }
+        nativeActive = true
+        job.ensureActive()
+        val workers = if (hot()) 1 else minOf(3, Runtime.getRuntime().availableProcessors())
+        if (handle != 0L && loadedModel != digest) closeGemma()
+        if (handle == 0L) openEngine(workers, ticket, job, digest)
+        val start = SystemClock.elapsedRealtime()
+        val candidate = try {
+            translateWithRecovery(text, prefix, workers, ticket, digest, job)
+        } catch (error: IllegalStateException) {
+            job.ensureActive()
+            throw TranslationUnavailable("Mesin terjemahan gagal pada bagian ${index + 1}. Coba lagi.")
+        } catch (error: java.nio.charset.CharacterCodingException) {
+            throw TranslationUnavailable("Teks terjemahan bagian ${index + 1} tidak valid. Coba lagi.")
+        } finally {
+            if (prefs.contains("engineStarting")) prefs.edit().remove("engineStarting").commit()
+        }
+        val elapsed = SystemClock.elapsedRealtime() - start
+        val (prefillMs, decodeMs, promptTokens, outputTokens) = NativeTranslation.timings(handle)
+        val thermal = thermalStatus()
+        android.util.Log.d("TuturiumTranslate",
+            "page=${page} block=$index engine=$activeEngine inferenceMs=$elapsed " +
+                "prefillMs=$prefillMs promptTokens=$promptTokens decodeMs=$decodeMs " +
+                "tokens=$outputTokens thermal=$thermal workers=$workers")
+        val sample = elapsed.toDouble() / text.length.coerceAtLeast(1)
+        inferenceMsPerChar = inferenceMsPerChar?.let { it * .7 + sample * .3 } ?: sample
+        // A translated block may keep quotes, names, and excerpts in another language.
+        // Do not reject the block or stop narration based on its language mixture.
+        return candidate
     }
 
     private fun translateWithRecovery(text: String, prefix: ByteArray, workers: Int, ticket: Long,
@@ -554,7 +591,7 @@ internal class Translation private constructor(private val context: Context) {
                 failedEngines += failed
                 prefs.edit().remove("engineStarting").commit()
             }
-            closeEngine()
+            closeGemma()
             openEngine(workers, ticket, job, digest, next, "${failed.title}: $reason")
             translateWithRecovery(text, prefix, workers, ticket, digest, job)
         }

@@ -1,3 +1,8 @@
+## Tuturium 1.3.48
+
+- Gemma dan ML Kit dapat menerjemahkan blok berbeda secara bersamaan. Jatah minimum ML Kit naik dari 20% hingga 40% sesuai suhu ketika paket bahasa siap.
+- Warna panel Terjemahan mengikuti palet aplikasi. Kartu model menunjukkan estimasi ukuran gabungan untuk pasangan bahasa yang dipilih.
+
 ## Tuturium 1.3.47
 
 - Panel Terjemahan memakai tampilan ringkas dengan dua pilihan bahasa, kartu model, dan status pemasangan.

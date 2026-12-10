@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -147,10 +148,10 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
                 }
             }
         } else {
-            val panelGlow = Brush.radialGradient(listOf(Color(0xFF4B34AC), Color.Transparent),
+            val panelGlow = Brush.radialGradient(listOf(SpeechifyAccent.copy(alpha = .19f), Color.Transparent),
                 center = Offset(Float.POSITIVE_INFINITY, 0f), radius = 470f)
             Column(Modifier.fillMaxWidth().heightIn(max = 620.dp)
-                .background(Brush.verticalGradient(listOf(Color(0xFF222B46), TranslationPanel, Color(0xFF202645))))
+                .background(Brush.verticalGradient(listOf(HeroEnd, TranslationPanel, HeroStart)))
                 .background(panelGlow).verticalScroll(rememberScrollState())
                 .padding(start = 20.dp, top = 6.dp, end = 20.dp, bottom = 64.dp)) {
                 Row(Modifier.padding(start = 10.dp, bottom = 19.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -171,7 +172,7 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
                             language = "source"
                         } else change(settings.copy(enabled = it))
                     }, modifier = Modifier.semantics { contentDescription = "Aktifkan terjemahan dokumen" },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Color(0xFF7665FF)))
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SpeechifyAccent))
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 23.dp, bottom = 9.dp),
                     horizontalArrangement = Arrangement.SpaceBetween) {
@@ -194,20 +195,28 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
 
                 val received = model.received
                 val installed = model.digest != null && (!canDownloadMl || mlReady)
-                val size = remember {
-                    String.format(Locale.forLanguageTag("id-ID"), "%.2f GB", TRANSLATION_MODEL_BYTES / 1_000_000_000.0)
+                val languagePacks = source?.let { translator.mlKit.languagePackCount(it, target) } ?: 0
+                val size = remember(source, languagePacks) {
+                    val estimatedBytes = TRANSLATION_MODEL_BYTES + languagePacks * 30_000_000L
+                    val gigabytes = String.format(Locale.forLanguageTag("id-ID"), "%.2f GB",
+                        estimatedBytes / 1_000_000_000.0)
+                    when {
+                        languagePacks > 0 -> "≈ $gigabytes"
+                        source == null -> "$gigabytes + paket bahasa"
+                        else -> gigabytes
+                    }
                 }
                 Spacer(Modifier.height(26.dp))
                 Row(Modifier.fillMaxWidth().translationGlass(16)
                     .padding(horizontal = 14.dp, vertical = 15.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.size(40.dp).translationGlass(12, vivid = true), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Layers, null, tint = Color(0xFFD5CBFF), modifier = Modifier.size(25.dp))
+                        Icon(Icons.Rounded.Layers, null, tint = Color(0xFFDFE2FF), modifier = Modifier.size(25.dp))
                     }
-                    Box(Modifier.height(33.dp).width(1.dp).background(Color(0xFF596282)))
+                    Box(Modifier.height(33.dp).width(1.dp).background(Color(0xFF494A5A)))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         TranslationLabel("Model Offline Terjemahan", 15, bold = true)
-                        TranslationLabel("TranslateGemma · $size", 12, color = TranslationMuted)
+                        TranslationLabel("Gemma + ML Kit · $size", 12, color = TranslationMuted)
                     }
                     if (installed) Row(Modifier.background(Color(0xFF184A47), RoundedCornerShape(20.dp))
                         .border(1.dp, Color(0xFF438B7C), RoundedCornerShape(20.dp))
@@ -278,17 +287,17 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Batal") } })
 }
 
-private val TranslationPanel = Color(0xFF191E32)
-private val TranslationInk = Color(0xFFF6F5FF)
-private val TranslationMuted = Color(0xFFBAC2DC)
+private val TranslationPanel = SpeechifyPanel
+private val TranslationInk = Color.White
+private val TranslationMuted = SpeechifyMuted
 private val TranslationError = Color(0xFFF897AA)
 
 private fun Modifier.translationGlass(radius: Int, vivid: Boolean = false): Modifier {
     val shape = RoundedCornerShape(radius.dp)
-    val colors = if (vivid) listOf(Color(0xFF465778), Color(0xFF292853), Color(0xFF5343BC))
-        else listOf(Color(0xFF303950), Color(0xFF1E253D), Color(0xFF302961))
-    return background(Brush.linearGradient(colors), shape)
-        .border(1.dp, Brush.linearGradient(listOf(Color(0xFF606C98), Color(0xFF30354E), Color(0xFF6654B4))), shape)
+    val tint = lerp(HeroEnd, SpeechifyAccent, if (vivid) .55f else .12f)
+    return background(Brush.linearGradient(listOf(tint, HeroEnd, HeroStart)), shape)
+        .border(1.dp, Brush.linearGradient(listOf(lerp(HeroEnd, SpeechifyAccent, .32f),
+            Color(0xFF3E3E3E))), shape)
 }
 
 @Composable
@@ -301,7 +310,7 @@ private fun TranslationLabel(text: String, size: Int, modifier: Modifier = Modif
 @Composable
 private fun TranslationLanguageButton(text: String, modifier: Modifier, click: () -> Unit) {
     Surface(onClick = click, modifier = modifier.heightIn(min = 48.dp),
-        shape = RoundedCornerShape(15.dp), color = Color(0xFF121626)) {
+        shape = RoundedCornerShape(15.dp), color = Color(0xFF161616)) {
         Box(Modifier.padding(horizontal = 6.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
             TranslationLabel(text, 15, bold = true, align = TextAlign.Center)
         }
