@@ -39,7 +39,7 @@ import kotlinx.coroutines.delay
 
 @Composable
 internal fun ReaderTranslationSheet(translator: Translation, settings: TranslationSettings,
-    source: String?, detecting: Boolean, change: (TranslationSettings) -> Unit,
+    selectSourceToEnable: Boolean, change: (TranslationSettings) -> Unit,
     onDelete: () -> Unit, dismiss: () -> Unit) {
     val model by translator.model.state.collectAsStateWithLifecycle()
     val engine by translator.engine.collectAsStateWithLifecycle()
@@ -54,7 +54,8 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
         ) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         else translator.model.download()
     }
-    var language by remember { mutableStateOf<String?>(null) }
+    var language by remember(selectSourceToEnable) { mutableStateOf<String?>(if (selectSourceToEnable) "source" else null) }
+    var enableAfterSource by remember(selectSourceToEnable) { mutableStateOf(selectSourceToEnable) }
     var chooseEngine by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val names = remember(translator) { translator.languages.keys.sortedBy(translator::name) }
@@ -82,24 +83,22 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
             }
         } else if (language != null) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { language = null }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali") }
+                IconButton(onClick = {
+                    if (selectSourceToEnable) dismiss()
+                    else { language = null; enableAfterSource = false }
+                }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali") }
                 Text(if (language == "target") "Bahasa tujuan" else "Bahasa sumber",
                     style = MaterialTheme.typography.titleLarge)
             }
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 490.dp).padding(horizontal = 20.dp)) {
-                if (language == "source") item {
-                    ListItem(headlineContent = { Text("Deteksi otomatis") },
-                        modifier = Modifier.clickable {
-                            change(settings.copy(sourceOverride = null))
-                            language = null
-                        })
-                }
                 items(names, key = { it }) { code ->
                     val selected = (if (language == "target") settings.target else settings.sourceOverride) == code
                     val select = {
                         change(if (language == "target") settings.copy(target = code)
-                            else settings.copy(sourceOverride = code))
+                            else settings.copy(sourceOverride = code, enabled = settings.enabled || enableAfterSource))
                         language = null
+                        enableAfterSource = false
+                        if (selectSourceToEnable) dismiss()
                     }
                     ListItem(headlineContent = { Text(translator.name(code)) },
                         trailingContent = { RadioButton(selected, onClick = null) },
@@ -114,26 +113,25 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
                     supportingContent = { Text("Untuk dokumen ini") },
                     leadingContent = { Icon(Icons.Rounded.Translate, null) },
                     trailingContent = {
-                        Switch(settings.enabled, { change(settings.copy(enabled = it)) },
+                        Switch(settings.enabled, {
+                            if (it && settings.sourceOverride == null) {
+                                enableAfterSource = true
+                                language = "source"
+                            } else change(settings.copy(enabled = it))
+                        },
                             modifier = Modifier.semantics { contentDescription = "Aktifkan terjemahan dokumen" })
                     })
                 ListItem(headlineContent = { Text("Bahasa tujuan") },
                     supportingContent = { Text(translator.name(settings.target)) },
                     modifier = Modifier.clickable { language = "target" })
                 ListItem(headlineContent = { Text("Bahasa sumber") },
-                    supportingContent = { Text(when {
-                        settings.sourceOverride != null -> translator.name(settings.sourceOverride)
-                        detecting -> "Mendeteksi bahasa…"
-                        source != null -> "${translator.name(source)} · Terdeteksi otomatis"
-                        settings.enabled -> "Belum dikenali. Pilih bahasa sumber."
-                        else -> "Deteksi otomatis saat diaktifkan"
-                    }) },
+                    supportingContent = { Text(settings.sourceOverride?.let(translator::name) ?: "Pilih bahasa utama dokumen") },
                     trailingContent = {
                         TextButton(onClick = { language = "source" }) {
-                            Text(if (settings.enabled && source == null && !detecting) "Pilih" else "Ubah")
+                            Text(if (settings.sourceOverride == null) "Pilih" else "Ubah")
                         }
                     })
-                if (settings.enabled && source == settings.target) Text("Bahasa sumber dan tujuan sama.",
+                if (settings.enabled && settings.sourceOverride == settings.target) Text("Bahasa sumber dan tujuan sama.",
                     style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
                 HorizontalDivider(Modifier.padding(vertical = 10.dp))
                 Text("TranslateGemma 4B", style = MaterialTheme.typography.titleMedium)

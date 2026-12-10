@@ -1,7 +1,14 @@
-## Tuturium 1.3.41
+## Tuturium 1.3.42
 
 - Saat terjemahan dibacakan dengan Supertonic, pemutar mengisi cadangan audio sebelum mulai atau lanjut setelah jeda. Pengisian berikutnya mengikuti durasi audio siap putar dan waktu menyiapkan blok.
 - Pencadangan terjemahan tambahan menunggu cadangan audio menipis dan suhu mereda. Model terjemahan, suara, dan pengaturan sintesis tetap sama.
+
+## Tuturium 1.3.41
+
+- Katalog daring Buku dan pengaturan Sumber buku dihapus. Perpustakaan, impor, dan dokumen yang sudah disimpan tetap tersedia.
+- Pilih bahasa utama sumber secara manual. Kutipan atau istilah dalam bahasa lain tidak menghentikan terjemahan halaman.
+- Audio terjemahan Indonesia memakai normalisasi pembaca yang sama untuk angka, kapital, singkatan, dan angka Romawi kontekstual. Teks yang tampil tetap asli dari hasil terjemahan.
+- Mode PDF mengikuti posisi audio terjemahan dengan sorotan kata pada teks sumber; tata letak PDF tetap utuh.
 
 ## Tuturium 1.3.40
 

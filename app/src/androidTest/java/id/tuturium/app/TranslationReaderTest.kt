@@ -56,14 +56,22 @@ class TranslationReaderTest {
             }
             library.saveOriginalPdf(book.id, file)
             library.position(book.id, 1)
-            compose.runOnIdle { translator.write(book.id, TranslationSettings(sourceOverride = "id")) }
             compose.onNodeWithText("Perpustakaan").performClick()
             waitForText(book.title)
             compose.onNodeWithText(book.title).performClick()
             compose.onNodeWithContentDescription("Aktifkan terjemahan").performClick()
+            compose.onNodeWithText("Bahasa sumber").assertIsDisplayed()
+            assertTrue(compose.onAllNodesWithText("Deteksi otomatis").fetchSemanticsNodes().isEmpty())
+            compose.runOnIdle { assertTrue(!translator.read(book.id).enabled) }
+            val firstSource = translator.languages.keys.sortedBy(translator::name).first()
+            compose.onNodeWithText(translator.name(firstSource)).performClick()
+            compose.runOnIdle { assertEquals(firstSource, translator.read(book.id).sourceOverride) }
             compose.runOnIdle { assertTrue(translator.read(book.id).enabled) }
             compose.onNodeWithContentDescription("Nonaktifkan terjemahan").performClick()
-            compose.runOnIdle { assertTrue(!translator.read(book.id).enabled) }
+            compose.runOnIdle {
+                assertTrue(!translator.read(book.id).enabled)
+                translator.write(book.id, TranslationSettings(sourceOverride = "id"))
+            }
             compose.onNodeWithContentDescription("Opsi pembaca").performClick()
             val translation = compose.onNodeWithText("Terjemahan")
             val bookmark = compose.onNodeWithText("Buat bookmark")
@@ -99,19 +107,23 @@ class TranslationReaderTest {
         }
     }
 
-    @Test fun bundledLanguageIdentifierAndNativeAbiLoadWithoutModelDownload() = runBlocking {
+    @Test fun manualSourceAndNativeAbiLoadWithoutModelDownload() = runBlocking {
         val context = compose.activity
         val translator = Translation.get(context)
         val text = "Throughout the winter they returned to the library. Every morning the teacher " +
             "opened the front door and invited the children inside to discover another story."
         val doc = ReadingDocument(listOf(Section("One", text)))
-        assertEquals("en", translator.source("language-detection-test", 1, doc, TranslationSettings()))
         val pages = TranslationPages(doc)
-        val request = TranslationRequest("language-detection-test", 1, 0,
-            TranslationSettings(enabled = true, target = "id"), ListeningOptions(), 0)
+        val request = TranslationRequest("manual-source-test", 1, 0,
+            TranslationSettings(enabled = true, target = "id", sourceOverride = "en"), ListeningOptions(), 0)
         val unavailable = runCatching { translator.observePage(request, doc, pages, retry = false, onUpdate = {}) }.exceptionOrNull()
         assertTrue(unavailable is TranslationUnavailable)
         assertTrue(unavailable?.message.orEmpty().contains("Unduh model"))
+        val missingSource = runCatching {
+            translator.observePage(request.copy(settings = request.settings.copy(sourceOverride = null)),
+                doc, pages, retry = false, onUpdate = {})
+        }.exceptionOrNull()
+        assertEquals("Pilih bahasa sumber.", missingSource?.message)
         val before = NativeTranslation.epoch()
         NativeTranslation.cancel()
         assertTrue(NativeTranslation.epoch() > before)
