@@ -1,6 +1,14 @@
 package id.tuturium.app
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -43,11 +51,11 @@ private val CompleteGreen = Color(0xFF72D99C)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit,
-    folderRefresh: Int = 0, onFolderChanged: (String?) -> Unit = {}) {
+    folderRefresh: Int = 0, folder: String? = null, onFolderChanged: (String?) -> Unit = {},
+    revealFolderRevision: Int = 0, active: Boolean = true) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("library_display", 0) }
     var folders by remember { mutableStateOf(FolderStore.names(context)) }
-    var folder by rememberSaveable { mutableStateOf<String?>(null) }
     var filter by rememberSaveable { mutableStateOf("Buku") }
     var sort by rememberSaveable { mutableStateOf(prefs.getString("sort", "Terbaru") ?: "Terbaru") }
     var layout by rememberSaveable { mutableStateOf(prefs.getString("view", "Daftar") ?: "Daftar") }
@@ -59,6 +67,12 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
     var selecting by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
     var activeFile by remember { mutableStateOf<Book?>(null) }
+    var coverBookId by rememberSaveable { mutableStateOf<String?>(null) }
+    val pickCover = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        val id = coverBookId
+        coverBookId = null
+        if (uri != null && id != null) model.changeCover(id, uri)
+    }
     var moveFile by remember { mutableStateOf<Book?>(null) }
     var downloadBook by remember { mutableStateOf<Book?>(null) }
     var downloadIsPdf by remember { mutableStateOf(false) }
@@ -85,10 +99,18 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
     var revision by remember { mutableIntStateOf(0) }
     LaunchedEffect(folderRefresh, model.cloudRestoreRevision) {
         folders = FolderStore.names(context)
-        if (folder !in folders) folder = null
+        if (folder != null && folder !in folders) onFolderChanged(null)
         revision++
     }
-    LaunchedEffect(folder) { onFolderChanged(folder) }
+    var lastReveal by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(revealFolderRevision, active) {
+        if (active && lastReveal != revealFolderRevision) {
+            lastReveal = revealFolderRevision
+            filter = "Buku"
+            search = ""
+            searching = false
+        }
+    }
     var groupByDate by rememberSaveable { mutableStateOf(prefs.getBoolean("group_date", false)) }
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
@@ -96,22 +118,46 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
         folders.sortedWith(compareByDescending<String> { FolderStore.isPinned(context, it) }
             .thenBy { it.lowercase(Locale.ROOT) })
     }
-    val visible = remember(model.books, search, filter, folder, sort, revision) {
+    val savingId = model.savingBookId
+    val visible = remember(model.books, search, filter, folder, sort, revision, savingId) {
         sortBooks(model.books.filter { book ->
             isInLibraryFolder(FolderStore.folderOf(context, book.id), folder) &&
-            matchesLibraryFilter(book, filter, BookActions.later(context, book.id)) &&
-            book.title.contains(search.trim(), ignoreCase = true)
+            (book.id == savingId || (matchesLibraryFilter(book, filter, BookActions.later(context, book.id)) &&
+                book.title.contains(search.trim(), ignoreCase = true)))
         }, sort).sortedWith(compareByDescending<Book> { BookActions.pinned(context, it.id) })
     }
     val pinnedBooks = remember(model.books, revision) { model.books.filter { BookActions.pinned(context, it.id) }.map { it.id }.toSet() }
     val shownFolders = allFolders.filter {
         FolderStore.parentOf(context, it) == folder && it.contains(search.trim(), ignoreCase = true)
     }
-    BackHandler(searching || folder != null || selecting) {
+    val listState = rememberLazyListState()
+    val groups = if ((groupByFormat || groupByDate) && !selecting) {
+        val dateFormat = DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.forLanguageTag("id-ID"))
+        visible.groupBy { if (groupByDate) dateFormat.format(Date(if (sort == "Terbaru") it.updated else it.created)) else it.format }
+    } else null
+    LaunchedEffect(active, savingId, visible, folder, filter, layout, groups) {
+        if (!active || savingId == null || (filter == "Folder" && folder == null)) return@LaunchedEffect
+        val columns = when (layout) { "Daftar" -> 1; "Kotak Kecil" -> 3; else -> 2 }
+        var index = if (filter in listOf("Buku", "Folder")) shownFolders.size else 0
+        for (group in groups?.values ?: listOf(visible)) {
+            if (groups != null) index++
+            val item = group.indexOfFirst { it.id == savingId }
+            if (item >= 0) {
+                index += item / columns
+                val key = if (columns == 1) "book:$savingId" else
+                    group.drop(item / columns * columns).take(columns).joinToString("-") { it.id }
+                if (listState.layoutInfo.visibleItemsInfo.none { it.key == key })
+                    listState.scrollToItem(index)
+                break
+            }
+            index += (group.size + columns - 1) / columns
+        }
+    }
+    BackHandler(active && (searching || folder != null || selecting)) {
         when {
             searching -> { searching = false; search = ""; keyboard?.hide() }
             selecting -> { selectedIds = emptySet(); selecting = false }
-            else -> folder = folder?.let { FolderStore.parentOf(context, it) }
+            else -> onFolderChanged(folder?.let { FolderStore.parentOf(context, it) })
         }
     }
     Column(Modifier.fillMaxSize().background(Color.Black).padding(horizontal = 16.dp)) {
@@ -158,7 +204,7 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
                         }
                     }
                     else -> {
-                        if (folder != null) IconButton(onClick = { folder = folder?.let { FolderStore.parentOf(context, it) } }) {
+                        if (folder != null) IconButton(onClick = { onFolderChanged(FolderStore.parentOf(context, folder)) }) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Daftar folder")
                         }
                         Text(folder ?: "Perpustakaan", Modifier.weight(1f),
@@ -281,13 +327,14 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
         }
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth().testTag("library-document-list"),
+            state = listState,
             contentPadding = PaddingValues(top = 12.dp, bottom = 30.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (filter in listOf("Buku", "Folder")) {
                 items(shownFolders, key = { "folder:$it" }) { name ->
                     Row(Modifier.fillMaxWidth().height(82.dp)
-                        .clickable { folder = name; filter = "Buku" },
+                        .clickable { onFolderChanged(name); filter = "Buku" },
                         verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Folder, null, Modifier.size(60.dp), tint = Color(0xFF2F9ED6))
                         Spacer(Modifier.width(12.dp))
@@ -303,9 +350,8 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
                 }
             }
             if (filter != "Folder" || folder != null) {
-                if ((groupByFormat || groupByDate) && !selecting) {
-                    val dateFormat = DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.forLanguageTag("id-ID"))
-                    visible.groupBy { if (groupByDate) dateFormat.format(Date(if (sort == "Terbaru") it.updated else it.created)) else it.format }.forEach { (format, group) ->
+                if (groups != null) {
+                    groups.forEach { (format, group) ->
                         item(key = "group:$format") {
                             Text(format, color = Secondary, style = MaterialTheme.typography.labelLarge)
                         }
@@ -351,7 +397,7 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
     if (folderEditor) FolderEditorV2(folderDraft, { folderDraft = it },
         "Buat Folder", { folderEditor = false }, {
             if (FolderStore.add(context, it, folder)) {
-                folders = FolderStore.names(context); folder = it.trim().take(60)
+                folders = FolderStore.names(context); onFolderChanged(it.trim().take(60))
                 filter = "Buku"; folderEditor = false; revision++
             } else model.status = "Nama folder tidak valid atau sudah digunakan."
         })
@@ -359,7 +405,7 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
         FolderEditorV2(folderDraft, { folderDraft = it },
             "Ubah Nama Folder", { renameFolder = null }, { new ->
                 if (FolderStore.rename(context, name, new)) {
-                    if (folder == name) folder = new.trim().take(60)
+                    if (folder == name) onFolderChanged(new.trim().take(60))
                     folders = FolderStore.names(context); renameFolder = null; revision++
                 } else model.status = "Nama folder sudah digunakan."
             })
@@ -371,7 +417,7 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
             confirmButton = { TextButton(onClick = {
                 val parent = FolderStore.parentOf(context, name)
                 FolderStore.remove(context, name)
-                if (folder == name) folder = parent
+                if (folder == name) onFolderChanged(parent)
                 folders = FolderStore.names(context); deleteFolder = null; revision++
             }) { Text("Hapus") } },
             dismissButton = { TextButton(onClick = { deleteFolder = null }) { Text("Batal") } })
@@ -398,7 +444,7 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
                 HorizontalDivider(color = Color.DarkGray)
                 if (members.isNotEmpty()) {
                     SheetAction(Icons.Rounded.CheckCircleOutline, "Pilih isi") {
-                        folder = name
+                        onFolderChanged(name)
                         filter = "Buku"
                         search = ""
                         selecting = true
@@ -425,11 +471,12 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
         }
     }
     activeFile?.let { book ->
+        val cover = rememberBookCover(book.id, model.coverRevision(book.id))
         TuturiumSheet(onDismissRequest = { activeFile = null }, containerColor = Panel) {
             Column(Modifier.fillMaxWidth().heightIn(max = 680.dp)
                 .verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Description, null, Modifier.size(48.dp))
+                    FileArtwork(book.format, Modifier.size(48.dp, 56.dp), book.id, model.coverRevision(book.id))
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -474,6 +521,20 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
                 }
                 SheetAction(Icons.Rounded.Edit, "Ubah nama") {
                     renameFile = book; activeFile = null
+                }
+                SheetAction(Icons.Rounded.Image, if (cover == null) "Tambahkan sampul" else "Ganti sampul") {
+                    coverBookId = book.id
+                    activeFile = null
+                    runCatching {
+                        pickCover.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }.onFailure {
+                        coverBookId = null
+                        model.status = "Pemilih gambar tidak tersedia."
+                    }
+                }
+                if (cover != null) SheetAction(Icons.Rounded.HideImage, "Hapus sampul") {
+                    activeFile = null
+                    model.changeCover(book.id, null)
                 }
                 SheetAction(Icons.Rounded.FileDownload, "Unduh") {
                     downloadBook = book
@@ -614,7 +675,7 @@ private fun LazyListScope.bookRows(
             onLongClick = if (selecting) null else ({ onOptions(book) }),
             onLongClickLabel = "Buka opsi dokumen"),
             verticalAlignment = Alignment.CenterVertically) {
-            FileArtwork(book.format, Modifier.size(69.dp, 80.dp))
+            FileArtwork(book.format, Modifier.size(69.dp, 80.dp), book.id, model.coverRevision(book.id))
             Spacer(Modifier.width(9.dp))
             Column(Modifier.weight(1f)) {
                 PinnedBookTitle(book, 1, book.id in pinnedBooks)
@@ -622,7 +683,7 @@ private fun LazyListScope.bookRows(
                 BookProgressLabel(model, book, playback)
             }
             if (model.savingBookId == book.id) {
-                CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp,
+                CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp).testTag("saving-book-progress"), strokeWidth = 2.dp,
                     color = Blue)
             } else if (selecting) Checkbox(checked = book.id in selected,
                 onCheckedChange = { onClick(book) })
@@ -641,11 +702,11 @@ private fun LazyListScope.bookRows(
                         .padding(bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         FileArtwork(book.format,
                             Modifier.size(if (cols == 2) 105.dp else 82.dp,
-                                if (cols == 2) 122.dp else 98.dp))
+                                if (cols == 2) 122.dp else 98.dp), book.id, model.coverRevision(book.id))
                         PinnedBookTitle(book, 2, book.id in pinnedBooks)
                         BookProgressLabel(model, book, playback, compact = true)
                         if (model.savingBookId == book.id) {
-                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Blue)
+                            CircularProgressIndicator(Modifier.size(20.dp).testTag("saving-book-progress"), strokeWidth = 2.dp, color = Blue)
                         } else if (selecting) Checkbox(checked = book.id in selected, onCheckedChange = { onClick(book) })
                         else IconButton(onClick = { onOptions(book) }) {
                             Icon(Icons.Rounded.MoreHoriz, "Opsi ${book.title}")
@@ -682,12 +743,28 @@ private fun PinnedBookTitle(book: Book, lines: Int, pinned: Boolean) {
 }
 
 @Composable
-internal fun FileArtwork(format: String, modifier: Modifier) {
+internal fun rememberBookCover(id: String?, revision: Int): android.graphics.Bitmap? {
+    val context = LocalContext.current.applicationContext
+    return key(id, revision) {
+        produceState<android.graphics.Bitmap?>(null) {
+            if (id != null) value = withContext(Dispatchers.IO) { BookCovers.read(context, id) }
+        }.value
+    }
+}
+
+@Composable
+internal fun FileArtwork(format: String, modifier: Modifier, bookId: String? = null, revision: Int = 0) {
+    val cover = rememberBookCover(bookId, revision)
     Box(modifier, contentAlignment = Alignment.Center) {
         Box(Modifier.fillMaxWidth(.83f).fillMaxHeight(.94f)
             .clip(RoundedCornerShape(8.dp)).background(Color(0xFFF7F7F8))) {
-            Icon(Icons.Rounded.Subject, null, modifier = Modifier.align(Alignment.TopCenter)
-                .padding(top = 12.dp).size(32.dp), tint = Color(0xFFD0D0D6))
+            if (cover != null) {
+                Image(remember(cover) { cover.asImageBitmap() }, null,
+                    Modifier.matchParentSize().testTag("custom-book-cover:$bookId"), contentScale = ContentScale.Crop)
+            } else {
+                Icon(Icons.Rounded.Subject, null, modifier = Modifier.align(Alignment.TopCenter)
+                    .padding(top = 12.dp).size(32.dp), tint = Color(0xFFD0D0D6))
+            }
             Text(format.take(5).uppercase(Locale.ROOT), color = Color.White,
                 fontSize = 10.sp, modifier = Modifier.align(Alignment.BottomStart)
                     .padding(start = 5.dp, bottom = 5.dp)
