@@ -1,7 +1,8 @@
 ## Tuturium 1.3.49
 
 - Perubahan bahasa sumber atau tujuan otomatis menyiapkan paket bahasa ML Kit yang diperlukan. Paket yang tersimpan langsung dipakai.
-- Unduhan paket berlanjut setelah panel ditutup. Panel menampilkan progres dan menyediakan **Coba lagi** jika gagal. TranslateGemma tidak diunduh ulang saat bahasa diganti.
+- Unduhan paket berlanjut setelah panel ditutup. Panel menampilkan status dan menyediakan **Coba lagi** jika gagal. TranslateGemma tidak diunduh ulang saat bahasa diganti.
+- Tekan lama ikon terjemahan di toolbar pembaca untuk membuka panel Terjemahan.
 
 ## Tuturium 1.3.48
 

@@ -5,8 +5,11 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -59,6 +62,10 @@ class TranslationReaderTest {
             compose.onNodeWithText("Perpustakaan").performClick()
             waitForText(book.title)
             compose.onNodeWithText(book.title).performClick()
+            compose.onNodeWithTag("reader-translation-toggle").performTouchInput { longClick() }
+            compose.onNodeWithText("Model Offline Terjemahan").performScrollTo().assertIsDisplayed()
+            compose.runOnIdle { assertTrue(!translator.read(book.id).enabled) }
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             compose.onNodeWithContentDescription("Aktifkan terjemahan").performClick()
             compose.onNodeWithText("Bahasa sumber").assertIsDisplayed()
             assertTrue(compose.onAllNodesWithText("Deteksi otomatis").fetchSemanticsNodes().isEmpty())

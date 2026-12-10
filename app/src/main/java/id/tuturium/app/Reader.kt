@@ -4,11 +4,14 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -19,6 +22,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -29,6 +33,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -334,18 +339,27 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
                 Icon(if (darkPage) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
                     if (darkPage) "Ganti ke tema ebook terang" else "Ganti ke tema ebook gelap")
             }
-            IconToggleButton(checked = translationEnabled,
-                onCheckedChange = {
-                    if (it && translationSettings.sourceOverride == null) panel = "translationSource"
-                    else changeTranslation(translationSettings.copy(enabled = it))
-                },
-                modifier = Modifier.testTag("reader-translation-toggle"),
-                colors = IconButtonDefaults.iconToggleButtonColors(
-                    checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                )) {
-                Icon(Icons.Rounded.Translate,
-                    if (translationEnabled) "Nonaktifkan terjemahan" else "Aktifkan terjemahan")
+            Box(Modifier.size(48.dp).testTag("reader-translation-toggle")
+                .clip(CircleShape)
+                .semantics { toggleableState = ToggleableState(translationEnabled) }
+                .combinedClickable(
+                    role = Role.Switch,
+                    onClick = {
+                        if (!translationEnabled && translationSettings.sourceOverride == null) panel = "translationSource"
+                        else changeTranslation(translationSettings.copy(enabled = !translationEnabled))
+                    },
+                    onLongClickLabel = "Buka pengaturan terjemahan",
+                    onLongClick = { panel = "translation" }
+                ), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(40.dp).background(
+                    if (translationEnabled) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                    CircleShape
+                ), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Translate,
+                        if (translationEnabled) "Nonaktifkan terjemahan" else "Aktifkan terjemahan",
+                        tint = if (translationEnabled) MaterialTheme.colorScheme.onPrimaryContainer
+                            else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             IconButton(onClick = { panel = "menu" }) {
                 Icon(Icons.Rounded.MoreHoriz, "Opsi pembaca", Modifier.size(27.dp))
