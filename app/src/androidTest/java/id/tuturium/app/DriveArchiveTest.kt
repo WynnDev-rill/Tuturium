@@ -43,6 +43,56 @@ class DriveArchiveTest {
         }
     }
 
+    @Test fun legacyCoverSurvivesAResetAndAnOldBackupCannotReviveARemovedCover() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val library = Library.get(context)
+        val archive = DriveArchive(context)
+        val beforeCover = File.createTempFile("drive-without-cover-", ".zip", context.cacheDir)
+        val withCover = File.createTempFile("drive-legacy-cover-", ".zip", context.cacheDir)
+        val removed = File.createTempFile("drive-cover-removed-", ".zip", context.cacheDir)
+        val book = library.add("Sampul Drive", "TXT",
+            ReadingDocument(listOf(Section("Bab", "Progres dan isi tidak bergantung pada sampul."))))
+        val legacy = File(context.noBackupFilesDir, "book-covers/${book.id}.jpg")
+        try {
+            archive.export(beforeCover)
+            val bitmap = android.graphics.Bitmap.createBitmap(64, 96, android.graphics.Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(android.graphics.Color.RED)
+            legacy.parentFile?.mkdirs()
+            legacy.outputStream().use { assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 87, it)) }
+            bitmap.recycle()
+            val original = legacy.readBytes()
+            archive.restore(beforeCover)
+            assertArrayEquals(original, BookCovers.snapshot(context, book.id)?.jpeg)
+            archive.export(withCover)
+
+            // Same identity after fresh install: no book row, tombstone, or local JPEG.
+            BookCovers.purge(context, book.id)
+            library.writableDatabase.delete("books", "id = ?", arrayOf(book.id))
+            archive.restore(withCover)
+            assertEquals(book.title, library.book(book.id)?.title)
+            assertArrayEquals(original, BookCovers.snapshot(context, book.id)?.jpeg)
+
+            library.position(book.id, 0, 5)
+            library.setCover(book.id, null)
+            archive.export(removed)
+            archive.restore(withCover)
+            assertNull(BookCovers.snapshot(context, book.id)?.jpeg)
+            assertEquals(5, library.book(book.id)?.wordOffset)
+            BookCovers.purge(context, book.id)
+            archive.restore(withCover)
+            assertNotNull(BookCovers.snapshot(context, book.id)?.jpeg)
+            archive.restore(removed)
+            assertNotNull(BookCovers.snapshot(context, book.id))
+            assertNull(BookCovers.snapshot(context, book.id)?.jpeg)
+        } finally {
+            beforeCover.delete()
+            withCover.delete()
+            removed.delete()
+            library.delete(book.id)
+            library.deletePermanently(book.id)
+        }
+    }
+
     @Test fun unchangedArchiveIsStableAndHardDeleteWinsOverStaleBackup() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val library = Library.get(context)

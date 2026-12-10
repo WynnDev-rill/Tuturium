@@ -17,14 +17,16 @@ internal class DriveArchive(private val context: Context) {
     private val preferences = listOf(
         "settings", "listening_options", "listening_stats", "library_actions", "library_folders"
     )
-    private val validName = Regex("""books/[0-9a-fA-F-]{36}\.(json|pdf)""")
+    private val validName = Regex("""books/[0-9a-fA-F-]{36}\.(json|pdf|jpg)""")
 
     private data class RestoreBook(
         val book: Book,
         val deleted: Boolean,
         val content: File,
         val bookmarks: List<Bookmark>,
-        val pdf: File?
+        val pdf: File?,
+        val coverRevision: Long?,
+        val coverJpeg: File?
     )
 
     fun export(destination: File) = synchronized(library) {
@@ -37,8 +39,10 @@ internal class DriveArchive(private val context: Context) {
             .put("books", JSONArray())
             .put("preferences", JSONObject())
         val items = index.getJSONArray("books")
+        var coverBytes = 0L
+        var coverEntries = 0
         books.forEach { book ->
-            items.put(JSONObject()
+            val item = JSONObject()
                 .put("id", book.id)
                 .put("title", book.title)
                 .put("format", book.format)
@@ -53,7 +57,16 @@ internal class DriveArchive(private val context: Context) {
                     library.bookmarks(book.id).forEach { mark ->
                         put(JSONObject().put("position", mark.index).put("excerpt", mark.excerpt))
                     }
-                }))
+                })
+            BookCovers.snapshot(context, book.id)?.let { cover ->
+                index.put("schema", 2)
+                item.put("coverRevision", cover.revision).put("coverRemoved", cover.jpeg == null)
+                cover.jpeg?.let {
+                    coverEntries++
+                    coverBytes += it.size
+                }
+            }
+            items.put(item)
         }
         val prefObject = index.getJSONObject("preferences")
         preferences.forEach { file ->
@@ -76,8 +89,8 @@ internal class DriveArchive(private val context: Context) {
             prefObject.put(file, values)
         }
         val manifest = index.toString().toByteArray(Charsets.UTF_8)
-        var entryCount = 1
-        var uncompressed = manifest.size.toLong()
+        var entryCount = 1 + coverEntries
+        var uncompressed = manifest.size.toLong() + coverBytes
         books.forEach { book ->
             entryCount++
             uncompressed += library.documentBytes(book.id)
@@ -105,6 +118,9 @@ internal class DriveArchive(private val context: Context) {
                     addEntry("books/${book.id}.pdf") {
                         pdf.inputStream().buffered().use { it.copyTo(out, 65536) }
                     }
+                }
+                BookCovers.snapshot(context, book.id)?.jpeg?.let { jpeg ->
+                    addEntry("books/${book.id}.jpg") { out.write(jpeg) }
                 }
             }
         }
@@ -134,11 +150,16 @@ internal class DriveArchive(private val context: Context) {
                     require(++entries <= MAX_ENTRIES) { "Terlalu banyak berkas." }
                     val dst = File(temporary, entry.name.substringAfterLast('/'))
                     require(!dst.exists()) { "Berkas arsip duplikat." }
+                    var entryBytes = 0L
                     dst.outputStream().buffered().use { output ->
                         val buffer = ByteArray(65536)
                         while (true) {
                             val n = zip.read(buffer)
                             if (n < 0) break
+                            entryBytes += n
+                            if (entry.name.endsWith(".jpg")) require(entryBytes <= BookCovers.MAX_BYTES) {
+                                "Sampul arsip terlalu besar."
+                            }
                             uncompressed += n
                             require(uncompressed <= MAX_ARCHIVE_BYTES) { "Arsip terlalu besar." }
                             output.write(buffer, 0, n)
@@ -150,7 +171,8 @@ internal class DriveArchive(private val context: Context) {
             val manifestFile = File(temporary, "manifest.json")
             require(manifestFile.isFile) { "Manifest arsip tidak ditemukan." }
             val root = JSONObject(manifestFile.readText())
-            require(root.getInt("schema") == 1) { "Versi arsip tidak didukung." }
+            val schema = root.getInt("schema")
+            require(schema in 1..2) { "Versi arsip tidak didukung." }
             val records = root.getJSONArray("books")
             val deletions = root.optJSONArray("tombstones") ?: JSONArray()
             require(deletions.length() <= 100_000) { "Terlalu banyak riwayat penghapusan." }
@@ -194,13 +216,22 @@ internal class DriveArchive(private val context: Context) {
                     Bookmark(item.getInt("position"), item.getString("excerpt"))
                 }
                 val pdf = File(temporary, "$id.pdf").takeIf { it.isFile }
-                RestoreBook(book, value.optBoolean("deleted"), content, bookmarks, pdf)
+                val coverRevision = if (schema >= 2 && value.has("coverRevision")) {
+                    value.getLong("coverRevision").also { require(it in 1..BookCovers.MAX_REVISION) }
+                } else null
+                val coverJpeg = File(temporary, "$id.jpg").takeIf { it.isFile }
+                if (coverRevision != null) {
+                    require(value.getBoolean("coverRemoved") == (coverJpeg == null)) { "Sampul arsip tidak lengkap." }
+                    coverJpeg?.let(BookCovers::validateArchiveImage)
+                } else require(coverJpeg == null) { "Revisi sampul arsip tidak ditemukan." }
+                RestoreBook(book, value.optBoolean("deleted"), content, bookmarks, pdf, coverRevision, coverJpeg)
             }
             val pendingPreferences = root.optJSONObject("preferences")?.let(::preparePreferences).orEmpty()
             val erased = idsToErase.toHashSet()
             val restored = books.count {
                 it.book.id !in erased &&
-                    library.restoreCloudBook(it.book, it.deleted, it.content, it.bookmarks, it.pdf)
+                    library.restoreCloudBook(it.book, it.deleted, it.content, it.bookmarks, it.pdf,
+                        it.coverRevision, it.coverJpeg)
             }
             idsToErase.forEach(library::restoreTombstone)
             pendingPreferences.forEach { (prefs, values) ->
