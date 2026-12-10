@@ -5,12 +5,16 @@ import com.google.mlkit.common.model.RemoteModelManager
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.TranslateRemoteModel
 import com.google.mlkit.nl.translate.Translation as MlTranslation
+import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 internal class MlKitTranslation {
+    private var activePair: Pair<String, String>? = null
+    private var activeClient: Translator? = null
+
     fun supports(source: String, target: String): Boolean =
         TranslateLanguage.fromLanguageTag(source) != null && TranslateLanguage.fromLanguageTag(target) != null
 
@@ -37,10 +41,35 @@ internal class MlKitTranslation {
         client(source, target).use { it.downloadModelIfNeeded().awaitResult() }
     }
 
-    suspend fun translate(text: String, source: String, target: String): String =
-        client(source, target).use { it.translate(text).awaitResult() }.trim().ifBlank {
+    suspend fun hasPackages(): Boolean = RemoteModelManager.getInstance()
+        .getDownloadedModels(TranslateRemoteModel::class.java).awaitResult().isNotEmpty()
+
+    suspend fun deletePackages() {
+        val manager = RemoteModelManager.getInstance()
+        manager.getDownloadedModels(TranslateRemoteModel::class.java).awaitResult().forEach {
+            manager.deleteDownloadedModel(it).awaitResult()
+        }
+    }
+
+    fun close() {
+        activeClient?.close()
+        activeClient = null
+        activePair = null
+    }
+
+    suspend fun translate(text: String, source: String, target: String): String {
+        val pair = source to target
+        val engine = activeClient?.takeIf { activePair == pair } ?: run {
+            close()
+            client(source, target).also {
+                activeClient = it
+                activePair = pair
+            }
+        }
+        return engine.translate(text).awaitResult().trim().ifBlank {
             throw TranslationUnavailable("ML Kit menghasilkan terjemahan kosong.")
         }
+    }
 }
 
 private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { continuation ->

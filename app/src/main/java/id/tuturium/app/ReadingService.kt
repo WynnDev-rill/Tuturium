@@ -775,7 +775,7 @@ class ReadingService : Service() {
             }
         }
         var produced = cursor
-        suspend fun supplyTranslation(): OfflinePass? {
+        suspend fun supplyTranslation(urgent: Boolean): OfflinePass? {
             val paging = checkNotNull(translationPaging)
             while (true) {
                 val previous = checkNotNull(produced)
@@ -784,7 +784,7 @@ class ReadingService : Service() {
                     ?: followingPage?.let(paging::firstWord)
                     ?: return null
                 val request = previous.request.copy(page = paging.page(next.passIndex, next.offset))
-                val upcoming = translator.audioBlock(request, document, paging, next, queued = true)
+                val upcoming = translator.audioBlock(request, document, paging, next, queued = true, urgent = urgent)
                 produced = upcoming
                 val speech = prepareTranslatedNarration(upcoming.block.text, request.settings.target)
                 if (speech.text.isBlank()) continue

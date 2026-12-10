@@ -118,7 +118,7 @@ class TranslationReaderTest {
             TranslationSettings(enabled = true, target = "id", sourceOverride = "en"), ListeningOptions(), 0)
         val unavailable = runCatching { translator.observePage(request, doc, pages, retry = false, onUpdate = {}) }.exceptionOrNull()
         assertTrue(unavailable is TranslationUnavailable)
-        assertTrue(unavailable?.message.orEmpty().contains("Unduh model"))
+        assertTrue(unavailable?.message.orEmpty().contains("Unduh Model Offline Terjemahan"))
         val missingSource = runCatching {
             translator.observePage(request.copy(settings = request.settings.copy(sourceOverride = null)),
                 doc, pages, retry = false, onUpdate = {})

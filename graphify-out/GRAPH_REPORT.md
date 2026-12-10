@@ -1,17 +1,17 @@
 # Graph Report - Tuturium  (2026-12-10)
 
 ## Corpus Check
-- 145 files · ~108,864 words
+- 142 files · ~106,400 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 18 file(s) not represented in the graph (top: .xml 6, .ttf 5, (none) 2)
 
 ## Summary
-- 2054 nodes · 4954 edges · 144 communities (60 shown, 84 thin omitted)
-- Extraction: 89% EXTRACTED · 11% INFERRED · 0% AMBIGUOUS · INFERRED: 554 edges (avg confidence: 0.85)
+- 2003 nodes · 4784 edges · 145 communities (61 shown, 84 thin omitted)
+- Extraction: 89% EXTRACTED · 11% INFERRED · 0% AMBIGUOUS · INFERRED: 542 edges (avg confidence: 0.85)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `20becffd`
+- Built from commit: `b7b64b92`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -35,36 +35,36 @@
 - BookActions
 - with
 - benchmark-adaptive-supertonic.py
-- MlKitTranslation.kt
-- PdfMarginSettings
+- TranslationDownloadService.kt
+- ListeningOptions
 - LibraryV2FlowTest
 - Benchmark Supertonic 3 · Tuturium 1.3.12
-- ReaderSheetsV2.kt
-- PdfWordSelection.kt
-- ListeningOptions
+- ReaderMenuSheet
+- PdfWordHit
+- TranslationPages
 - Pemrosesan teks untuk narasi Tuturium
 - OriginalPdfPages.kt
 - ReadingPosition
 - PdfNarration.kt
-- TuturiumCloud.kt
-- PlaybackTest.kt
-- Audit data, stabilitas, dan transisi Tuturium
-- Tuturium.kt
-- ReadingDocument
-- GgufProfile
+- Pass
+- .open
+- ReadingService.kt
+- Tuturium
+- Translation.kt
+- WordSelection
 - release-notes.md
 - check-release.sh
 - setup-signing-secrets.sh
 - test-playback.sh
-- GgufMetadataReader
+- OfflineTranslationRoute
 - ListeningScreens.kt
 - profile-android.sh
 - update-graph.sh
 - Tuturium.kt
-- file
+- DriveArchive
+- MlKitTranslation.kt
 - TranslationReaderTest.kt
-- LocalTranslationModels.kt
-- NarrationAudioCache.kt
+- SynthesizedAudio
 - ReaderVoiceParityTest.kt
 - ReadingService
 - ReadingTimeline
@@ -72,8 +72,8 @@
 - ReaderContent
 - isInLibraryFolder
 - dispatchers
-- GgufMetadataTest
-- .play
+- Theme.kt
+- formatPlaybackTime
 - Test
 - NarrationOpus.kt
 - PdfPageSession
@@ -81,31 +81,34 @@
 - TranslationEngineTest.kt
 - SynthesizedAudio
 - ReaderContent
-- TuturiumCloud
+- Listener
 - DocxPagePreview.kt
 - UtteranceProgressListener
 - offlineWordCues
 - TuturiumAccountScreen.kt
 - LibraryScreenV2.kt
 - NativeTranslation
-- file
-- CloudAccessException
-- androidx
-- offlineWordCues
+- LongPdfImportTest.kt
+- TuturiumCloud
+- instrumentationregistry
+- Test
+- Tuturium
 - StorageScreenV2.kt
-- MainActivity
-- TranslationModel.kt
+- PDFTextStripper
+- Writer
+- assertequals
 - Supertonic adaptif · Tuturium 1.3.17
-- LibraryScreenV2.kt
+- PdfContentKind
+- pdfHighlightWords
+- nearestPdfWord
+- .mapsRepeatedPdfWordsInReadingOrder
+- LibraryControlsTest
+- TuturiumAccountScreen
 - DocumentImportTest
-- GoogleAccountAccess.kt
-- Audit data, stabilitas, dan transisi Tuturium
-- isCompatibleCloudAccount
+- PdfMarginSheet
 - .write
-- GoogleAccessRegressionTest
 - TranslationEngine
 - pdfTranslatedWordIndex
-- Test
 
 ## God Nodes (most connected - your core abstractions)
 1. `ReadingDocument` - 74 edges
@@ -134,35 +137,35 @@
 ## Import Cycles
 - None detected.
 
-## Communities (144 total, 84 thin omitted)
+## Communities (145 total, 84 thin omitted)
 
 ### Community 0 - ".play"
-Cohesion: 0.15
-Nodes (6): OfflineVoiceRuntimeTest, OfflineAudio, Clip, OfflinePass, PlaybackMetrics, PreparedSpeech
+Cohesion: 0.21
+Nodes (4): OfflineVoiceRuntimeTest, OfflineAudio, Clip, OfflinePass
 
 ### Community 1 - "Book"
-Cohesion: 0.13
-Nodes (13): Book, documentWordEnds(), isInLibraryFolder(), matchesLibraryFilter(), sortBooks(), BookProgressLabel(), bookRows(), FolderEditorV2() (+5 more)
+Cohesion: 0.14
+Nodes (10): Book, sortBooks(), BookProgressLabel(), bookRows(), FileArtwork(), FolderEditorV2(), PinnedBookTitle(), SheetAction() (+2 more)
 
 ### Community 2 - "ReadingDocument"
-Cohesion: 0.15
-Nodes (6): DriveArchiveTest, ReaderFlowTest, DriveArchive, RestoreBook, ReadingDocument, Section
+Cohesion: 0.38
+Nodes (3): ReaderFlowTest, ReadingDocument, Section
 
 ### Community 3 - "NarrationPipeline"
 Cohesion: 0.18
-Nodes (8): excluding(), NarrationPipeline, MarginOverlay(), PdfMarginSheet(), buildPdfNarrationPlan(), PdfMargins, PdfMarginSettings, PdfNarrationTest
+Nodes (8): excluding(), NarrationPipeline, buildPdfNarrationPlan(), cells(), PdfMargins, PdfMarginSettings, alignPdfHits(), PdfNarrationTest
 
 ### Community 4 - "Library"
 Cohesion: 0.13
 Nodes (3): Bookmark, Library, countDocumentWords()
 
 ### Community 5 - "Design System: Tuturium"
-Cohesion: 0.18
+Cohesion: 0.20
 Nodes (10): Avoid (Anti-patterns), Colors, Design Dials, Design System: Tuturium, Key Effects, Motion, Pattern, Pre-Delivery Checklist (+2 more)
 
 ### Community 6 - "NarrationAudioCache.kt"
 Cohesion: 0.07
-Nodes (35): accelerator(), append_tokens(), bytes(), cancelled(), Clock, decode(), elapsed_ms(), fail() (+27 more)
+Nodes (24): accelerator(), append_tokens(), bytes(), cancelled(), Clock, decode(), elapsed_ms(), fail() (+16 more)
 
 ### Community 7 - "steps"
 Cohesion: 0.05
@@ -182,19 +185,19 @@ Nodes (6): DocumentImporter, ExpandedDocumentBudget, FilterInputStream, copyPlai
 
 ### Community 12 - "IndonesianNumbers.kt"
 Cohesion: 0.10
-Nodes (19): clockWords(), dateWords(), indonesianNumberReplacements(), parseRomanNumber(), romanHeadingReplacement(), romanWords(), spellDigits(), spellInteger() (+11 more)
+Nodes (18): clockWords(), dateWords(), indonesianNumberReplacements(), parseRomanNumber(), romanHeadingReplacement(), romanWords(), spellDigits(), spellInteger() (+10 more)
 
 ### Community 13 - "ModernScreens.kt"
-Cohesion: 0.18
-Nodes (16): DocumentArt(), durationLabel(), HomeGoogleAvatar(), MetricPair(), ModernDetailHeader(), ModernHome(), ModernNavigation(), ModernProfile() (+8 more)
+Cohesion: 0.17
+Nodes (18): DocumentArt(), durationLabel(), HomeGoogleAvatar(), MetricBars(), MetricPair(), ModernDetailHeader(), ModernHome(), ModernLibrary() (+10 more)
 
 ### Community 14 - "Riset Tuturium"
-Cohesion: 0.22
+Cohesion: 0.25
 Nodes (8): Aset dan komponen, PDF vertikal dan kecepatan otomatis 1.3.13, Pembaca dan koneksi Drive 1.3.11, Pembanding Android, Perbaikan 1.3.15, Riset Tuturium, Sorotan dan waktu kata 1.3.32, Suara lokal 1.3.8
 
-### Community 15 - "LibraryV2"
-Cohesion: 0.44
-Nodes (3): FolderStore, LibraryV2(), ModernLibrary()
+### Community 16 - "Reader.kt"
+Cohesion: 0.05
+Nodes (3): toggleSelected(), TranslationPageContent(), TranslationProgressBadge()
 
 ### Community 18 - "with"
 Cohesion: 0.08
@@ -204,165 +207,173 @@ Nodes (23): jobs, package, name, on, pull_request, push, workflow_dispatch, runs
 Cohesion: 0.12
 Nodes (10): chunks(), engine(), replay(), run_synthesis(), generate(), score(), word_errors(), latency() (+2 more)
 
-### Community 20 - "MlKitTranslation.kt"
-Cohesion: 0.16
-Nodes (3): awaitResult(), MlKitTranslation, TranslationUnavailable
-
-### Community 21 - "PdfMarginSettings"
-Cohesion: 0.36
-Nodes (3): MediaReadingCaption, Cue, MediaReadingCaptionTest
+### Community 21 - "ListeningOptions"
+Cohesion: 0.20
+Nodes (7): forPass(), ListeningOptions, prepareSpeech(), rampedSpeed(), safePreparedSpeech(), shouldRetrySpeechAtNormalSpeed(), SpeechControlTest
 
 ### Community 23 - "Benchmark Supertonic 3 · Tuturium 1.3.12"
 Cohesion: 0.33
 Nodes (6): Benchmark Supertonic 3 · Tuturium 1.3.12, Kandidat akselerasi, Pengujian lanjutan di POCO F6, Perbandingan perubahan aplikasi, Regresi dan pengukuran emulator Android 15, Reproduksi
 
-### Community 24 - "ReaderSheetsV2.kt"
-Cohesion: 0.28
-Nodes (7): ReaderMenuAction(), ReaderMenuSheet(), ReaderMenuToggle(), ReaderNotesSheet(), ReaderQueueSheet(), ReaderTimerSheet(), ReaderVoiceSheet()
+### Community 24 - "ReaderMenuSheet"
+Cohesion: 0.36
+Nodes (6): ReaderMenuAction(), ReaderMenuSheet(), ReaderMenuToggle(), ReaderNotesSheet(), ReaderTimerSheet(), ReaderVoiceSheet()
 
-### Community 25 - "PdfWordSelection.kt"
-Cohesion: 0.11
-Nodes (15): PDFTextStripper, alignPdfHits(), closePdfToken(), matchPdfWords(), ocrPdfWordHits(), pdfKey(), PdfWordStripper, readPdfWordHits() (+7 more)
-
-### Community 26 - "ListeningOptions"
-Cohesion: 0.08
-Nodes (20): selectSpokenWord(), WordSelection, forPass(), ListeningOptions, prepareSpeech(), rampedSpeed(), safePreparedSpeech(), seekBySeconds() (+12 more)
+### Community 25 - "PdfWordHit"
+Cohesion: 0.15
+Nodes (12): layoutLines(), PdfLine, nearestPdfWord(), ocrPdfWordHits(), PdfHighlightBand, pdfHighlightBands(), pdfHighlightWords(), pdfSentenceHighlightHits() (+4 more)
 
 ### Community 27 - "Pemrosesan teks untuk narasi Tuturium"
-Cohesion: 0.25
+Cohesion: 0.29
 Nodes (7): ICU, CLDR, dan Revo Norm, Implementasi 1.3.24, Pemrosesan teks untuk narasi Tuturium, Penerapan pada pembaca offline, Pengujian host, Rujukan pembaca, Verifikasi Android dan pembaruan
 
 ### Community 29 - "ReadingPosition"
-Cohesion: 0.06
-Nodes (21): newReaderPace(), readingTimeline(), readerCenterDelta(), formatPlaybackSpeed(), formatPlaybackTime(), playbackTimeCaption(), ReaderPlaybackBar(), NarrationPaceSnapshot (+13 more)
+Cohesion: 0.08
+Nodes (18): documentWordEnds(), newReaderPace(), formatPlaybackSpeed(), playbackTimeCaption(), ReaderPlaybackBar(), NarrationPaceSnapshot, PaceProfile, PaceSample (+10 more)
 
 ### Community 30 - "PdfNarration.kt"
-Cohesion: 0.09
-Nodes (18): Alur kode, Graphify, Mengerjakan perubahan, Rilis, Tuturium, cells(), PdfContentKind, DECORATION (+10 more)
-
-### Community 34 - "Audit data, stabilitas, dan transisi Tuturium"
-Cohesion: 0.18
-Nodes (8): Cara mengukur dan kriteria penerimaan, Pola dari produk dan panduan platform, Rujukan audit transisi dan kelancaran Tuturium, Titik audit di Tuturium, Audit Google dan pembaruan Tuturium 1.3.6, Identitas dan Google Cloud, Temuan, Uji langsung
-
-### Community 35 - "Tuturium.kt"
-Cohesion: 0.16
-Nodes (5): BookRow(), LibraryScreen(), ModernUpdateMenu(), PasteDialog(), Tuturium()
-
-### Community 36 - "ReadingDocument"
-Cohesion: 0.21
-Nodes (7): generatedTokens(), Progress, read(), TranslationRequest, Work, write(), TranslationSettings
-
-### Community 37 - "GgufProfile"
 Cohesion: 0.19
-Nodes (8): GgufProfile, HUNYUAN, INSTRUCT, TRANSLATEGEMMA, VOXNEXUS, localGgufProfile(), translationProfile(), GgufProfileTest
+Nodes (6): Alur kode, PdfContentSpan, PdfMarginStore, PdfNarrationPlan, PdfNarrationStore, Key
+
+### Community 32 - "Pass"
+Cohesion: 0.27
+Nodes (6): buildReaderLayout(), ReaderLayout, ReaderRow, Pass, selectSpokenWord(), ReaderWordSelectionTest
+
+### Community 33 - ".open"
+Cohesion: 0.20
+Nodes (6): docxPageForPosition(), DocxPageIndex, DocxPagePreview, DocxPagePreviews, translationPaging(), DocxPreviewPositionTest
+
+### Community 34 - "ReadingService.kt"
+Cohesion: 0.12
+Nodes (4): availableVoices(), choice(), indonesianCandidates(), offlineVoices()
+
+### Community 35 - "Tuturium"
+Cohesion: 0.36
+Nodes (7): Playback, isReadComplete(), BookRow(), LibraryScreen(), ModernUpdateMenu(), PasteDialog(), Tuturium()
+
+### Community 36 - "Translation.kt"
+Cohesion: 0.06
+Nodes (3): BlockPriority, generatedTokens(), Work
+
+### Community 37 - "WordSelection"
+Cohesion: 0.30
+Nodes (7): WordSelection, splitTranslationText(), TranslatedPage, TranslationBlock, TranslationCursor, translationFilters(), TranslationSource
 
 ### Community 40 - "release-notes.md"
-Cohesion: 0.08
-Nodes (25): Tuturium 1.3.17, Tuturium 1.3.18, Tuturium 1.3.19, Tuturium 1.3.20, Tuturium 1.3.21, Tuturium 1.3.22, Tuturium 1.3.23, Tuturium 1.3.24 (+17 more)
+Cohesion: 0.07
+Nodes (26): Tuturium 1.3.17, Tuturium 1.3.18, Tuturium 1.3.19, Tuturium 1.3.20, Tuturium 1.3.21, Tuturium 1.3.22, Tuturium 1.3.23, Tuturium 1.3.24 (+18 more)
 
-### Community 45 - "GgufMetadataReader"
-Cohesion: 0.33
-Nodes (3): GgufMetadata, GgufMetadataReader, readGgufMetadata()
+### Community 45 - "OfflineTranslationRoute"
+Cohesion: 0.22
+Nodes (8): isSimpleTranslationBlock(), OfflineTranslationRoute, offlineTranslationRoute(), GEMMA, MISSING, ML_KIT, ORIGINAL, OfflineTranslationRouteTest
 
 ### Community 46 - "ListeningScreens.kt"
-Cohesion: 0.11
-Nodes (27): IndonesianVoiceAvatar(), ListeningSettingsV2(), OfflineModelCard(), SkipOptionsSheet(), SpeedControlSheet(), SwitchRow(), VerticalSpeedSlider(), VoiceDetailPanel() (+19 more)
+Cohesion: 0.10
+Nodes (28): IndonesianVoiceAvatar(), ListeningSettingsV2(), OfflineModelCard(), SkipOptionsSheet(), SpeedControlSheet(), SwitchRow(), VerticalSpeedSlider(), VoiceDetailPanel() (+20 more)
 
 ### Community 49 - "Tuturium.kt"
 Cohesion: 0.18
 Nodes (11): Akselerasi Supertonic 3 di Tuturium, Benchmark host x86-64, Graf ONNX CPU, Implementasi, LiteRT dan XNNPACK, Paralelisme dan pengaturan thread, Pengukuran POCO F6, Pengukuran satu langkah estimator LiteRT/XNNPACK (+3 more)
 
-### Community 54 - "NarrationAudioCache.kt"
-Cohesion: 0.16
-Nodes (4): amplifyNarration(), narrationGain(), NarrationAudioTest, ReaderUpdateTest
+### Community 50 - "DriveArchive"
+Cohesion: 0.07
+Nodes (17): DriveArchiveTest, DriveArchive, RestoreBook, isInLibraryFolder(), Audit data, stabilitas, dan transisi Tuturium, Bukti pengujian, Jalur penyimpanan, Risiko tersisa dan alasan tidak mengganti arsitektur (+9 more)
+
+### Community 51 - "MlKitTranslation.kt"
+Cohesion: 0.13
+Nodes (4): awaitResult(), MlKitTranslation, Progress, TranslationUnavailable
+
+### Community 54 - "SynthesizedAudio"
+Cohesion: 0.25
+Nodes (6): NarrationAudioCache, AudioCue, synthesisRanges(), synthesisThreadCount(), SynthesizedAudio, offlineWordCues()
 
 ### Community 57 - "ReadingService"
 Cohesion: 0.06
-Nodes (13): narrationBoostMb(), OfflineVoice, availableVoices(), choice(), indonesianCandidates(), offlineVoices(), Playback, ReadingService (+5 more)
+Nodes (12): MediaReadingCaption, Cue, narrationBoostMb(), OfflineVoice, ReadingService, OfflineSession, Callback, ReadingSettings (+4 more)
 
 ### Community 58 - "ReadingTimeline"
-Cohesion: 0.21
+Cohesion: 0.19
 Nodes (4): SupertonicBuffer, findReaderMatches(), ReaderMatch, ContinuousReadingTest
 
+### Community 59 - "TranslationModel.kt"
+Cohesion: 0.11
+Nodes (9): modelDownloadPercent(), hex(), modelContentRangeMatches(), ModelDownloadError, strongModelEtag(), TranslationDownload, TranslationModel, Transfer (+1 more)
+
 ### Community 60 - "ReaderContent"
-Cohesion: 0.09
-Nodes (14): Reader(), ReaderContent(), ReaderOptions(), AppearanceChoice(), AppearanceSwitch(), NarrationPauseControl(), ReaderAppearanceSheet(), ReaderAudioSheet() (+6 more)
+Cohesion: 0.18
+Nodes (13): Reader(), ReaderContent(), ReaderOptions(), AppearanceChoice(), AppearanceSwitch(), NarrationPauseControl(), ReaderAppearanceSheet(), ReaderAudioSheet() (+5 more)
 
 ### Community 61 - "isInLibraryFolder"
 Cohesion: 0.33
 Nodes (4): clampPdfOffset(), pdfPanForZoom(), pdfWordOutsideViewport(), ReaderFolderRegressionTest
 
 ### Community 62 - "dispatchers"
-Cohesion: 0.23
+Cohesion: 0.34
 Nodes (5): refreshOfflineModels(), ModelFile, OfflineCatalog, OfflineModel, OfflineModelStore
+
+### Community 64 - "formatPlaybackTime"
+Cohesion: 0.31
+Nodes (4): matchesLibraryFilter(), readerCenterDelta(), formatPlaybackTime(), ReaderReturnRegressionTest
 
 ### Community 66 - "Test"
 Cohesion: 0.25
 Nodes (4): shouldPrefetchTranslation(), TranslatedAudioReserve, translationLookaheadPages(), TranslationRunwayTest
 
+### Community 67 - "NarrationOpus.kt"
+Cohesion: 0.13
+Nodes (5): amplifyNarration(), narrationGain(), encodeNarrationOpus(), NarrationResampler, NarrationAudioTest
+
 ### Community 68 - "PdfPageSession"
-Cohesion: 0.21
-Nodes (6): OriginalPdfPages(), PdfPageImage(), PdfPageIndicator(), PdfPageSession, PdfTranslationOverlay(), PdfZoomAnchor
+Cohesion: 0.22
+Nodes (5): OriginalPdfPages(), PdfPageImage(), PdfPageIndicator(), PdfPageSession, PdfTranslationOverlay()
 
 ### Community 72 - "ReaderContent"
 Cohesion: 0.15
 Nodes (5): ReaderTranslationSheet(), MenuFrameRate(), TuturiumDialog(), TuturiumMenu(), TuturiumSheet()
 
-### Community 74 - "TuturiumCloud"
-Cohesion: 0.25
-Nodes (4): CloudAccessException, TuturiumCloud, DriveConsentRequired, TuturiumCloudState
-
 ### Community 75 - "DocxPagePreview.kt"
-Cohesion: 0.06
-Nodes (10): GoogleUpdateRegressionTest, docxPageForPosition(), DocxPageIndex, DocxPagePreview, DocxPagePreviews, translationPaging(), Release, UpdateCheckException (+2 more)
+Cohesion: 0.14
+Nodes (4): GoogleUpdateRegressionTest, Release, UpdateCheckException, Updates
 
 ### Community 78 - "TuturiumAccountScreen.kt"
 Cohesion: 0.11
-Nodes (4): isReadComplete(), AccountDetailRow(), GoogleAvatar(), TuturiumAccountScreen()
+Nodes (3): estimatedReadingSpeed(), hasPosition(), readingSpeed()
 
 ### Community 79 - "LibraryScreenV2.kt"
 Cohesion: 0.35
 Nodes (7): rate(), SettingCard(), SettingsScreen(), UpdateScreen(), VersionBlock(), VoiceOption(), VoiceSlider()
 
-### Community 83 - "CloudAccessException"
-Cohesion: 0.23
-Nodes (3): DriveAppDataClient, RemoteFile, nextDriveUploadOffset()
+### Community 80 - "NativeTranslation"
+Cohesion: 0.15
+Nodes (5): read(), TranslationRequest, NativeTranslation, writeBytesSafely(), TranslationSettings
 
-### Community 84 - "androidx"
-Cohesion: 0.26
-Nodes (3): TranslationDownload, TranslationModel, Transfer
+### Community 83 - "TuturiumCloud"
+Cohesion: 0.05
+Nodes (17): DriveAppDataClient, RemoteFile, nextDriveUploadOffset(), driveAuthorization(), googleAccessMessage(), isAccountReauthFailure(), MainActivity, write() (+9 more)
 
-### Community 85 - "offlineWordCues"
-Cohesion: 0.14
-Nodes (10): layoutLines(), PdfLine, nearestPdfWord(), PdfHighlightBand, pdfHighlightBands(), pdfHighlightWords(), pdfSentenceHighlightHits(), PdfWordHit (+2 more)
+### Community 87 - "Tuturium"
+Cohesion: 0.40
+Nodes (4): Graphify, Mengerjakan perubahan, Rilis, Tuturium
 
 ### Community 89 - "StorageScreenV2.kt"
-Cohesion: 0.27
+Cohesion: 0.25
 Nodes (4): humanSize(), LocalStorage, StorageInspector, StorageV2()
-
-### Community 91 - "TranslationModel.kt"
-Cohesion: 0.12
-Nodes (3): hex(), ModelDownloadError, NativeVox
 
 ### Community 94 - "Supertonic adaptif · Tuturium 1.3.17"
 Cohesion: 0.33
 Nodes (6): Alternatif yang dipertimbangkan, Antrean dan cache, Metode, Reproduksi, Supertonic adaptif · Tuturium 1.3.17, Verifikasi Android 15
 
-### Community 104 - "LibraryScreenV2.kt"
-Cohesion: 0.12
-Nodes (3): FileArtwork(), SheetAction(), toggleSelected()
+### Community 96 - "PdfContentKind"
+Cohesion: 0.29
+Nodes (7): PdfContentKind, DECORATION, FOOTER, FOOTNOTE, HEADER, MARGIN, TABLE
 
-### Community 115 - "GoogleAccountAccess.kt"
-Cohesion: 0.22
-Nodes (3): driveAuthorization(), googleAccessMessage(), isAccountReauthFailure()
+### Community 104 - ".mapsRepeatedPdfWordsInReadingOrder"
+Cohesion: 0.33
+Nodes (4): closePdfToken(), matchPdfWords(), pdfKey(), ReaderUpdateTest
 
-### Community 118 - "Audit data, stabilitas, dan transisi Tuturium"
-Cohesion: 0.40
-Nodes (5): Audit data, stabilitas, dan transisi Tuturium, Bukti pengujian, Jalur penyimpanan, Risiko tersisa dan alasan tidak mengganti arsitektur, Temuan dan keputusan
-
-### Community 121 - ".write"
-Cohesion: 0.17
-Nodes (7): NarrationAudioCache, AudioCue, OfflineSynth, synthesisRanges(), synthesisThreadCount(), SynthesizedAudio, offlineWordCues()
+### Community 112 - "TuturiumAccountScreen"
+Cohesion: 0.60
+Nodes (3): AccountDetailRow(), GoogleAvatar(), TuturiumAccountScreen()
 
 ### Community 140 - "TranslationEngine"
 Cohesion: 0.25
@@ -372,29 +383,25 @@ Nodes (7): selectEngine(), TranslationEngine, AUTO, CPU, GPU, NPU, TranslationEn
 Cohesion: 0.43
 Nodes (3): pdfTranslatedWordIndex(), pdfTranslatedWordStarts(), PdfTranslationHighlightTest
 
-### Community 146 - "Test"
-Cohesion: 0.32
-Nodes (4): modelDownloadPercent(), modelContentRangeMatches(), strongModelEtag(), TranslationDownloadProtocolTest
-
 ## Knowledge Gaps
-- **22 isolated node(s):** `model`, `context`, `cached_prefix`, `ticket`, `prefill_ms` (+17 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 539 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **22 isolated node(s):** `AUTO`, `CPU`, `GPU`, `NPU`, `GEMMA` (+17 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 529 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **84 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Alur kode` connect `PdfNarration.kt` to `NarrationPipeline`, `Library`, `DocumentImporter.kt`, `DocxPagePreview.kt`, `ReadingService`?**
-  _High betweenness centrality (0.099) - this node is a cross-community bridge._
+- **Why does `ReadingService` connect `ReadingService` to `.play`, `Book`, `ReadingService.kt`, `NarrationPipeline`, `ReadingDocument`, `Tuturium`, `WordSelection`, `Translation.kt`, `ListeningScreens.kt`, `ListeningOptions`, `ReaderVoiceParityTest.kt`, `TranslationPages`, `ReadingPosition`, `PdfNarration.kt`?**
+  _High betweenness centrality (0.103) - this node is a cross-community bridge._
 - **Are the 45 inferred relationships involving `ReadingDocument` (e.g. with `.exportsAndRestoresBooksAndBookmarks()` and `.invalidLaterBookDoesNotRestoreEarlierBookOrApplyDeletion()`) actually correct?**
   _`ReadingDocument` has 45 INFERRED edges - model-reasoned connections that need verification._
-- **What connects `model`, `context`, `cached_prefix` to the rest of the system?**
+- **What connects `AUTO`, `CPU`, `GPU` to the rest of the system?**
   _22 weakly-connected nodes found - possible documentation gaps or missing edges._
-- **Should `.play` be split into smaller, more focused modules?**
-  _Cohesion score 0.14532019704433496 - nodes in this community are weakly interconnected._
-- **Why does `ReadingService` connect `ReadingService` to `.play`, `Book`, `ReadingDocument`, `NarrationPipeline`, `PlaybackTest.kt`, `ReadingDocument`, `ListeningScreens.kt`, `PdfMarginSettings`, `ListeningOptions`, `ReadingPosition`, `PdfNarration.kt`?**
-  _High betweenness centrality (0.094) - this node is a cross-community bridge._
+- **Should `Book` be split into smaller, more focused modules?**
+  _Cohesion score 0.1380952380952381 - nodes in this community are weakly interconnected._
+- **Why does `ReadingDocument` connect `ReadingDocument` to `Book`, `NarrationPipeline`, `Library`, `DocumentImporter.kt`, `LibraryV2`, `ListeningOptions`, `LibraryV2FlowTest`, `TranslationPages`, `ReadingPosition`, `PdfNarration.kt`, `Pass`, `.open`, `ListeningScreens.kt`, `DriveArchive`, `TranslationReaderTest.kt`, `ReadingService`, `ReadingTimeline`, `ReaderContent`, `SynthesizedAudio`, `offlineWordCues`, `NativeTranslation`, `instrumentationregistry`, `StorageScreenV2.kt`, `assertequals`, `LibraryControlsTest`, `.write`?**
+  _High betweenness centrality (0.095) - this node is a cross-community bridge._
 - **Are the 5 inferred relationships involving `ReadingService` (e.g. with `Alur kode` and `narrationBoostMb()`) actually correct?**
   _`ReadingService` has 5 INFERRED edges - model-reasoned connections that need verification._
-- **Should `Book` be split into smaller, more focused modules?**
-  _Cohesion score 0.13043478260869565 - nodes in this community are weakly interconnected._
+- **Should `Library` be split into smaller, more focused modules?**
+  _Cohesion score 0.12941176470588237 - nodes in this community are weakly interconnected._

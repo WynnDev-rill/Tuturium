@@ -1,8 +1,6 @@
 package id.tuturium.app
 
 import android.Manifest
-import android.content.Intent
-import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
@@ -21,8 +19,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -48,29 +44,27 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
     selectSourceToEnable: Boolean, change: (TranslationSettings) -> Unit,
     onDelete: () -> Unit, dismiss: () -> Unit) {
     val model by translator.model.state.collectAsStateWithLifecycle()
-    val files by translator.localModels.files.collectAsStateWithLifecycle()
-    val selected by translator.localModels.selected.collectAsStateWithLifecycle()
-    val selectedVox = files.any { it.id == selected && it.profile == GgufProfile.VOXNEXUS }
-    val importing by translator.localModels.busy.collectAsStateWithLifecycle()
-    val importError by translator.localModels.error.collectAsStateWithLifecycle()
     val engine by translator.engine.collectAsStateWithLifecycle()
     val engineStatus by translator.engineStatus.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let(translator.localModels::add)
-    }
-    val voxPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { translator.localModels.useVoxFile(it, onDelete) }
-    }
-    var voxLinkError by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val source = settings.sourceOverride
     val target = settings.target
     var mlReady by remember(source, target) { mutableStateOf(false) }
     var mlDownloading by remember(source, target) { mutableStateOf(false) }
     var mlError by remember(source, target) { mutableStateOf(false) }
-    LaunchedEffect(source, target, selected) {
-        if (selected == LocalTranslationModels.ML_KIT && source != null) {
+    var mlInstalled by remember { mutableStateOf(false) }
+    var mlDeleting by remember { mutableStateOf(false) }
+    val canDownloadMl = source != null && source != target && translator.mlKit.supports(source, target)
+    LaunchedEffect(source, target) {
+        try {
+            mlInstalled = translator.mlKit.hasPackages()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            mlError = true
+        }
+        if (canDownloadMl && source != null) {
             try {
                 mlReady = translator.mlKit.ready(source, target)
             } catch (cancelled: CancellationException) {
@@ -80,9 +74,6 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
             }
         }
     }
-    fun selectModel(id: String?) {
-        if (translator.localModels.select(id)) onDelete()
-    }
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         translator.model.download()
     }
@@ -91,6 +82,27 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         else translator.model.download()
+    }
+    fun downloadOffline() {
+        if (model.digest == null && (model.received == null || model.paused)) startDownload()
+        if (canDownloadMl && source != null && !mlReady && !mlDownloading) {
+            mlDownloading = true
+            mlError = false
+            scope.launch {
+                try {
+                    translator.mlKit.download(source, target)
+                    mlReady = true
+                    mlInstalled = true
+                    translator.languagePacksReady()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    mlError = true
+                } finally {
+                    mlDownloading = false
+                }
+            }
+        }
     }
     var language by remember(selectSourceToEnable) { mutableStateOf<String?>(if (selectSourceToEnable) "source" else null) }
     var enableAfterSource by remember(selectSourceToEnable) { mutableStateOf(selectSourceToEnable) }
@@ -146,12 +158,7 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
         } else {
             Column(Modifier.fillMaxWidth().heightIn(max = 660.dp).verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Terjemahan", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    IconButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !importing) {
-                        Icon(Icons.Rounded.Add, "Tambahkan model GGUF")
-                    }
-                }
+                Text("Terjemahan", style = MaterialTheme.typography.titleLarge)
                 ListItem(headlineContent = { Text("Aktifkan terjemahan") },
                     supportingContent = { Text("Untuk dokumen ini") },
                     leadingContent = { Icon(Icons.Rounded.Translate, null) },
@@ -176,127 +183,62 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
                     })
                 if (settings.enabled && settings.sourceOverride == settings.target) Text("Bahasa sumber dan tujuan sama.",
                     style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
-                HorizontalDivider(Modifier.padding(vertical = 10.dp))
-                if (importing) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text("Memeriksa file GGUF…")
-                }
-                importError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (files.none { it.profile == GgufProfile.VOXNEXUS }) {
-                    Text("VoxNexus-MT 0.6B", style = MaterialTheme.typography.titleMedium)
-                    Text("Q4_0 · sekitar 363 MB · CPU ARM64", style = MaterialTheme.typography.bodySmall,
-                        color = SpeechifyMuted)
-                    Text("Sudah punya file? Pilih dari folder Unduhan untuk langsung memakai VoxNexus.",
-                        style = MaterialTheme.typography.bodySmall)
-                    Row {
-                        TextButton(onClick = { voxPicker.launch(arrayOf("*/*")) }, enabled = !importing) {
-                            Text("Pilih file di HP")
+                Card(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("Model Offline Terjemahan", style = MaterialTheme.typography.titleMedium)
+                        Text("TranslateGemma 4B · 2,38 GB\nML Kit · paket bahasa sesuai dokumen",
+                            style = MaterialTheme.typography.bodySmall)
+                        if (canDownloadMl && mlReady) Text("Paket bahasa ML Kit siap.")
+                        if (mlDownloading) Text("Mengunduh paket bahasa ML Kit…")
+                        if (mlError) Text("Paket bahasa ML Kit gagal disiapkan. Coba lagi.", color = MaterialTheme.colorScheme.error)
+                        ListItem(headlineContent = { Text("Mesin inferensi") },
+                            supportingContent = { Text("TranslateGemma · ${engine.title}") },
+                            modifier = Modifier.clickable { chooseEngine = true })
+                        engineStatus?.let { status ->
+                            val speed = status.tokensPerSecond?.let { String.format(Locale.getDefault(), "%.1f token/dtk", it) }
+                            val timing = listOfNotNull("Muat ${status.loadMs} ms",
+                                status.prefillMs?.let { "Prompt $it ms" }, speed).joinToString(" · ")
+                            Text("Gemma terakhir · ${status.engine.title}\n$timing",
+                                style = MaterialTheme.typography.bodySmall)
+                            if ((status.thermalStatus ?: 0) >= PowerManager.THERMAL_STATUS_MODERATE)
+                                Text("Perangkat panas · cadangan halaman dibatasi", style = MaterialTheme.typography.bodySmall)
+                            status.fallback?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                         }
-                        TextButton(onClick = {
-                            voxLinkError = runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(
-                                    "https://huggingface.co/voxnexusai/VoxNexus-MT-0.6B-GGUF/blob/e5c0ab2c6e19fe5964a72e528474d7a5d388b95d/VoxNexus-MT-0.6B-Q4_0.gguf")))
-                            }.isFailure
-                        }) { Text("Belum punya file?") }
-                    }
-                    if (voxLinkError) Text("Halaman Hugging Face tidak dapat dibuka.", color = MaterialTheme.colorScheme.error)
-                }
-                files.forEach { item ->
-                    ListItem(headlineContent = { Text(item.name) },
-                        supportingContent = {
-                            Text("${item.profile.title} · ${item.bytes / 1_000_000} MB" +
-                                if (selected == item.id) " · Aktif" else "")
-                        },
-                        trailingContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (selected != item.id) TextButton(onClick = { selectModel(item.id) }) {
-                                    Text("Pilih")
-                                }
-                                IconButton(onClick = {
-                                    if (translator.localModels.detach(item)) onDelete()
-                                }) { Icon(Icons.Rounded.Close, "Lepas ${item.name}") }
-                            }
-                        })
-                }
-                ListItem(headlineContent = { Text("ML Kit") },
-                    supportingContent = { Text(if (selected == LocalTranslationModels.ML_KIT)
-                        "Aktif · paket bahasa terpisah" else "Terjemahan offline dengan paket bahasa") },
-                    trailingContent = {
-                        if (selected != LocalTranslationModels.ML_KIT)
-                            TextButton(onClick = { selectModel(LocalTranslationModels.ML_KIT) }) { Text("Pilih") }
-                    })
-                if (selected == LocalTranslationModels.ML_KIT) {
-                    when {
-                        source == null -> Text("Pilih bahasa sumber untuk menyiapkan ML Kit.")
-                        source == target -> Text("Bahasa sumber dan tujuan sama.")
-                        !translator.mlKit.supports(source, target) -> Text("Pasangan bahasa ini belum didukung ML Kit.")
-                        mlReady -> Text("Paket bahasa ML Kit siap digunakan.")
-                        else -> TextButton(enabled = !mlDownloading, onClick = {
-                            mlDownloading = true
-                            mlError = false
-                            scope.launch {
-                                try {
-                                    translator.mlKit.download(source, target)
-                                    mlReady = true
-                                    translator.modelChanged()
-                                    onDelete()
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (_: Exception) {
-                                    mlError = true
-                                } finally {
-                                    mlDownloading = false
+                        val received = model.received
+                        model.error?.let { Text(it, color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 8.dp)) }
+                        model.status?.let { Text(it, style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(top = 8.dp)) }
+                        when {
+                            model.deleting || mlDeleting -> Text("Menghapus model…", Modifier.padding(vertical = 12.dp))
+                            received != null || model.paused -> {
+                                val bytes = received ?: 0L
+                                val fraction = (bytes.toDouble() / TRANSLATION_MODEL_BYTES).toFloat().coerceIn(0f, 1f)
+                                LinearProgressIndicator(progress = { fraction },
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp))
+                                Text("Gemma · ${(fraction * 100).toInt()}% · ${bytes / 1_000_000} MB")
+                                Row {
+                                    if (model.paused) TextButton(onClick = ::downloadOffline) { Text("Lanjutkan") }
+                                    else TextButton(onClick = translator.model::pause) { Text("Jeda") }
+                                    TextButton(onClick = translator.model::cancel) { Text("Batalkan unduhan") }
                                 }
                             }
-                        }) { Text(if (mlDownloading) "Mengunduh paket…" else "Unduh paket bahasa") }
-                    }
-                    if (mlError) Text("Paket bahasa ML Kit gagal disiapkan. Coba lagi.", color = MaterialTheme.colorScheme.error)
-                }
-                Text("TranslateGemma 4B", style = MaterialTheme.typography.titleMedium)
-                Text("2,38 GB · Q4_K_S · Inferensi offline setelah diunduh",
-                    style = MaterialTheme.typography.bodySmall, color = SpeechifyMuted)
-                if (selected != null) TextButton(onClick = { selectModel(null) }) { Text("Pilih TranslateGemma bawaan") }
-                else Text("Model bawaan aktif", style = MaterialTheme.typography.bodySmall, color = SpeechifyMuted)
-                if (selectedVox) Text("Mesin inferensi · CPU VoxNexus", style = MaterialTheme.typography.bodySmall)
-                if (selected != LocalTranslationModels.ML_KIT && !selectedVox) ListItem(headlineContent = { Text("Mesin inferensi") },
-                    supportingContent = { Text(engine.title) },
-                    modifier = Modifier.clickable { chooseEngine = true })
-                engineStatus?.takeIf { selected != LocalTranslationModels.ML_KIT && !selectedVox }?.let { status ->
-                    val speed = status.tokensPerSecond?.let { String.format(Locale.getDefault(), "%.1f token/dtk", it) }
-                    val timing = listOfNotNull("Muat ${status.loadMs} ms",
-                        status.prefillMs?.let { "Prompt $it ms" }, speed).joinToString(" · ")
-                    Text("Terakhir digunakan · ${status.engine.title}\n$timing",
-                        style = MaterialTheme.typography.bodySmall, color = SpeechifyMuted)
-                    if ((status.thermalStatus ?: 0) >= PowerManager.THERMAL_STATUS_MODERATE)
-                        Text("Perangkat panas · cadangan halaman dibatasi", style = MaterialTheme.typography.bodySmall)
-                    status.fallback?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                }
-                val received = model.received
-                model.error?.let { Text(it, color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(top = 8.dp)) }
-                model.status?.let { Text(it, style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(top = 8.dp)) }
-                when {
-                    model.deleting -> Text("Menghapus model…", Modifier.padding(vertical = 12.dp))
-                    received != null || model.paused -> {
-                        val bytes = received ?: 0L
-                        val fraction = (bytes.toDouble() / TRANSLATION_MODEL_BYTES).toFloat().coerceIn(0f, 1f)
-                        LinearProgressIndicator(progress = { fraction },
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp))
-                        Text("${(fraction * 100).toInt()}% · ${bytes / 1_000_000} MB")
-                        Row {
-                            if (model.paused) TextButton(onClick = startDownload) { Text("Lanjutkan") }
-                            else TextButton(onClick = translator.model::pause) { Text("Jeda") }
-                            TextButton(onClick = translator.model::cancel) { Text("Batalkan unduhan") }
+                            else -> {
+                                if (model.digest != null) Text("TranslateGemma siap digunakan.")
+                                if (model.digest == null || (canDownloadMl && !mlReady)) {
+                                    Button(onClick = ::downloadOffline, enabled = !mlDownloading,
+                                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                                        Text(if (model.digest == null) "Unduh model" else "Unduh paket bahasa")
+                                    }
+                                }
+                            }
                         }
-                    }
-                    model.digest != null -> {
-                        Text("Model siap digunakan", Modifier.padding(top = 12.dp))
-                        TextButton(onClick = { confirmDelete = true }) { Text("Hapus model") }
-                    }
-                    else -> {
-                        Button(onClick = startDownload, modifier = Modifier.padding(top = 12.dp)) {
-                            Text(if (model.error == null) "Unduh model" else "Coba lagi")
+                        if (!model.deleting && !mlDeleting && !mlDownloading &&
+                            received == null && !model.paused && (model.digest != null || mlInstalled)) {
+                            TextButton(onClick = { confirmDelete = true },
+                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+                                Text("Hapus model")
+                            }
                         }
                     }
                 }
@@ -305,11 +247,25 @@ internal fun ReaderTranslationSheet(translator: Translation, settings: Translati
     }
     if (confirmDelete) TuturiumDialog(onDismissRequest = { confirmDelete = false },
         title = { Text("Hapus model terjemahan?") },
-        text = { Text("Model dan cache terjemahan akan dihapus dari perangkat.") },
+        text = { Text("Unduhan TranslateGemma dan paket bahasa ML Kit Tuturium akan dihapus.") },
         confirmButton = { TextButton(onClick = {
-            translator.model.delete()
-            onDelete()
             confirmDelete = false
+            mlDeleting = true
+            scope.launch {
+                try {
+                    translator.model.delete()
+                    translator.deleteLanguagePacks()
+                    mlReady = false
+                    mlInstalled = false
+                    onDelete()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    mlError = true
+                } finally {
+                    mlDeleting = false
+                }
+            }
         }) { Text("Hapus") } },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Batal") } })
 }
