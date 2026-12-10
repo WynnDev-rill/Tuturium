@@ -7,7 +7,11 @@ import com.google.mlkit.nl.translate.TranslateRemoteModel
 import com.google.mlkit.nl.translate.Translation as MlTranslation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -17,6 +21,15 @@ internal class MlKitTranslation {
 
     fun supports(source: String, target: String): Boolean =
         TranslateLanguage.fromLanguageTag(source) != null && TranslateLanguage.fromLanguageTag(target) != null
+
+    fun languagePackCount(source: String, target: String): Int {
+        if (source == target || !supports(source, target)) return 0
+        return downloadableLanguages(source, target).size
+    }
+
+    private fun downloadableLanguages(source: String, target: String): List<String> =
+        listOf(source, target).mapNotNull(TranslateLanguage::fromLanguageTag)
+            .distinct().filterNot { it == TranslateLanguage.ENGLISH }
 
     private fun client(source: String, target: String) = MlTranslation.getClient(
         TranslatorOptions.Builder()
@@ -30,11 +43,9 @@ internal class MlKitTranslation {
     suspend fun ready(source: String, target: String): Boolean {
         if (!supports(source, target)) return false
         val manager = RemoteModelManager.getInstance()
-        return listOf(source, target).mapNotNull(TranslateLanguage::fromLanguageTag).distinct()
-            .all { language ->
-                language == TranslateLanguage.ENGLISH ||
-                    manager.isModelDownloaded(TranslateRemoteModel.Builder(language).build()).awaitResult()
-            }
+        return downloadableLanguages(source, target).all { language ->
+            manager.isModelDownloaded(TranslateRemoteModel.Builder(language).build()).awaitResult()
+        }
     }
 
     suspend fun download(source: String, target: String) {
@@ -66,7 +77,10 @@ internal class MlKitTranslation {
                 activePair = pair
             }
         }
-        return engine.translate(text).awaitResult().trim().ifBlank {
+        currentCoroutineContext().ensureActive()
+        // The SDK Task cannot be cancelled. Keep this client owned by the page worker until it settles.
+        val output = withContext(NonCancellable) { engine.translate(text).awaitResult() }
+        return output.trim().ifBlank {
             throw TranslationUnavailable("ML Kit menghasilkan terjemahan kosong.")
         }
     }
