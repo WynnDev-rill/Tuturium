@@ -21,6 +21,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.Image
@@ -83,7 +85,7 @@ fun ModernHome(model: TuturiumModel, openProfile: () -> Unit, openBook: (Book) -
                     horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                     items(recent, key = { it.id }) { book ->
                         Column(Modifier.width(96.dp).clickable { openBook(book) }) {
-                            DocumentArt(book.format, Modifier.size(width = 96.dp, height = 116.dp))
+                            DocumentArt(book.format, Modifier.size(width = 96.dp, height = 116.dp), book.id, model.coverRevision(book.id))
                             Spacer(Modifier.height(8.dp))
                             Text(book.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.bodySmall, color = Color.White, lineHeight = 18.sp)
@@ -126,12 +128,15 @@ fun ModernHome(model: TuturiumModel, openProfile: () -> Unit, openBook: (Book) -
 }
 
 @Composable
-private fun DocumentArt(format: String, modifier: Modifier = Modifier) {
+private fun DocumentArt(format: String, modifier: Modifier = Modifier, bookId: String? = null, revision: Int = 0) {
+    val cover = rememberBookCover(bookId, revision)
     Box(modifier, contentAlignment = Alignment.Center) {
         Box(Modifier.fillMaxWidth(.77f).fillMaxHeight(.91f)
             .clip(RoundedCornerShape(topStart = 7.dp, topEnd = 17.dp, bottomStart = 7.dp, bottomEnd = 7.dp))
             .background(Color(0xFFF9F9FA))) {
-            Column(Modifier.align(Alignment.TopStart).padding(start = 11.dp, top = 21.dp),
+            if (cover != null) Image(remember(cover) { cover.asImageBitmap() }, null,
+                Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+            else Column(Modifier.align(Alignment.TopStart).padding(start = 11.dp, top = 21.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 repeat(4) { idx ->
                     Box(Modifier.width(if (idx == 3) 25.dp else 39.dp).height(2.dp)
@@ -499,7 +504,7 @@ fun ModernTrash(model: TuturiumModel, onBack: () -> Unit) {
                         Icon(if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
                             null, Modifier.padding(7.dp).size(23.dp),
                             tint = if (checked) colors.primary else colors.onSurfaceVariant)
-                        FileArtwork(book.format, Modifier.size(width = 56.dp, height = 63.dp))
+                        FileArtwork(book.format, Modifier.size(width = 56.dp, height = 63.dp), book.id, model.coverRevision(book.id))
                         Column(Modifier.weight(1f).padding(start = 10.dp)) {
                             Text(book.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             val position = readingPosition(model, book, book.position, book.wordOffset)
