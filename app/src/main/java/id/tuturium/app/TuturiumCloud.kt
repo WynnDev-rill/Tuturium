@@ -151,8 +151,11 @@ internal object TuturiumCloud {
     }
 
     fun setBackupPolicy(context: Context, next: BackupPolicy) {
+        val previous = policy(context)
         prefs(context).edit().putString("backup_frequency", next.frequency.name)
-            .putBoolean("backup_cellular", next.cellular).apply()
+            .putBoolean("backup_cellular", next.cellular).apply {
+                if (next.frequency != previous.frequency) putLong("backup_schedule_anchor", System.currentTimeMillis())
+            }.apply()
         mutable.update { it.copy(backupFrequency = next.frequency, backupCellular = next.cellular) }
         DriveBackupJob.schedule(context, next, state.value.email != null, replace = true)
     }
@@ -170,11 +173,14 @@ internal object TuturiumCloud {
         mutex.withLock {
             val email = state.value.email ?: return@withLock false
             val current = policy(context)
-            if (!manual && !current.due(prefs(context).getLong("backup_last_check", 0), System.currentTimeMillis()))
+            val saved = prefs(context)
+            val last = maxOf(saved.getLong("backup_last_check", 0), saved.getLong("backup_schedule_anchor", 0))
+            if (!manual && !current.due(last, System.currentTimeMillis()))
                 return@withLock false
             try {
                 current.requireNetwork(context)
                 waiting("Menyiapkan cadangan…")
+                BackupNotification.show(context)
                 val currentToken = if (tokenExpired()) renewToken(context, email) else checkNotNull(token)
                 syncWithRenewal(context, email, currentToken, publish = true, automatic = !manual)
                 mutable.update { it.copy(connected = true, failed = false) }
@@ -192,6 +198,7 @@ internal object TuturiumCloud {
                 driveFailure(googleAccessMessage(error, drive = true))
                 !manual
             } finally {
+                BackupNotification.hide(context)
                 mutable.update { it.copy(busy = false) }
             }
         }

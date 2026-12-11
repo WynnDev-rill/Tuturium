@@ -185,3 +185,4 @@
 - Akun → Penyimpanan Google Drive menampilkan cadangan terakhir, ukuran, tombol Cadangkan, jadwal, dan pilihan data seluler. Mode manual mematikan jadwal, bukan penyimpanan lokal.
 - Cadangan Drive sekarang memakai indeks kecil dan berkas berdasarkan hash; isi PDF, teks, dan sampul yang sama tidak dikirim berulang. Cadangan ZIP lama tetap tersedia untuk pemulihan/migrasi.
 - Progres dan markah memiliki revisi yang terpisah. Tindakan Keluar akun memakai warna merah.
+- Cadangan otomatis berjalan dengan JobScheduler saat aplikasi ditutup dan menampilkan notifikasi proses bila izin Android diberikan.

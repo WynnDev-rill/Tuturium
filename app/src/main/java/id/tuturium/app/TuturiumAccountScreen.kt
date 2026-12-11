@@ -1,5 +1,10 @@
 package id.tuturium.app
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.background
@@ -159,6 +164,12 @@ internal fun TuturiumAccountScreen(
 private fun DriveBackupScreen(cloud: TuturiumCloudState, onBack: () -> Unit, onLink: () -> Unit) {
     val context = LocalContext.current.applicationContext
     var pickFrequency by remember { mutableStateOf(false) }
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    fun offerNotifications() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
     BackHandler(onBack = onBack)
     fun changePolicy(frequency: BackupFrequency = cloud.backupFrequency, cellular: Boolean = cloud.backupCellular) {
         TuturiumCloud.setBackupPolicy(context, BackupPolicy(frequency, cellular))
@@ -227,7 +238,11 @@ private fun DriveBackupScreen(cloud: TuturiumCloudState, onBack: () -> Unit, onL
                 BackupFrequency.entries.forEach { option ->
                     val selected = option == cloud.backupFrequency
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected,
-                        onClick = { changePolicy(frequency = option); pickFrequency = false }, role = Role.RadioButton),
+                        onClick = {
+                            changePolicy(frequency = option)
+                            pickFrequency = false
+                            if (option != BackupFrequency.MANUAL) offerNotifications()
+                        }, role = Role.RadioButton),
                         verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(selected, onClick = null)
                         Spacer(Modifier.width(12.dp))

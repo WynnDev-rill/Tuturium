@@ -1,5 +1,13 @@
 package id.tuturium.app
 
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
@@ -28,6 +36,38 @@ internal data class BackupPolicy(val frequency: BackupFrequency = BackupFrequenc
     }
 }
 internal class BackupNetworkUnavailable(message: String) : CloudAccessException(message)
+
+internal object BackupNotification {
+    private const val CHANNEL = "drive-backup"
+    private const val ID = 23754
+
+    fun canShow(context: Context): Boolean =
+        (Build.VERSION.SDK_INT < 33 ||
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
+            context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+
+    fun show(context: Context) {
+        if (!canShow(context)) return
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Cadangan Google Drive", NotificationManager.IMPORTANCE_LOW))
+        val launch = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val notice = Notification.Builder(context, CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setContentTitle("Tuturium sedang mencadangkan")
+            .setContentText("Menyimpan perubahan ke Google Drive…")
+            .setContentIntent(launch)
+            .setProgress(0, 0, true)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .build()
+        // The user can revoke notification permission immediately after the check.
+        try { manager.notify(ID, notice) } catch (_: SecurityException) { }
+    }
+
+    fun hide(context: Context) {
+        context.getSystemService(NotificationManager::class.java).cancel(ID)
+    }
+}
 
 class DriveBackupJob : JobService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
