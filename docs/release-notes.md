@@ -186,3 +186,4 @@
 - Cadangan Drive sekarang memakai indeks kecil dan berkas berdasarkan hash; isi PDF, teks, dan sampul yang sama tidak dikirim berulang. Cadangan ZIP lama tetap tersedia untuk pemulihan/migrasi.
 - Progres dan markah memiliki revisi yang terpisah. Tindakan Keluar akun memakai warna merah.
 - Cadangan otomatis berjalan dengan JobScheduler saat aplikasi ditutup dan menampilkan notifikasi proses bila izin Android diberikan.
+- Cadangan manual mengganti tombol dengan bilah progres unggahan berdasarkan ukuran transfer dan kontrol batal.

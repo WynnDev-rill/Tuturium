@@ -98,11 +98,12 @@ class IncrementalDriveBackupTest {
         val sent = mutableListOf<String>()
         override fun findArchive(name: String) = files[name]?.remote
         override fun upload(source: File, existing: DriveAppDataClient.RemoteFile?, name: String,
-            mime: String): DriveAppDataClient.RemoteFile {
+            mime: String, onBytes: (Long) -> Unit): DriveAppDataClient.RemoteFile {
             val value = DriveAppDataClient.RemoteFile(existing?.id ?: "file-${files.size}",
                 DriveAppDataClient.checksum(source), source.length(), System.currentTimeMillis())
             files[name] = Stored(value, source.readBytes())
             sent.add(name)
+            onBytes(source.length())
             return value
         }
         override fun download(remote: DriveAppDataClient.RemoteFile, destination: File, maxBytes: Long) {

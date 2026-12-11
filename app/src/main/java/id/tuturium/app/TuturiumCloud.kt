@@ -41,7 +41,10 @@ internal data class TuturiumCloudState(
     val failed: Boolean = false,
     val backupBytes: Long = 0,
     val backupFrequency: BackupFrequency = BackupFrequency.DAILY,
-    val backupCellular: Boolean = true
+    val backupCellular: Boolean = true,
+    val sentBytes: Long = 0,
+    val transferBytes: Long = 0,
+    val manualBackupActive: Boolean = false
 ) {
     val driveStatus: String get() = when {
         email == null -> "Belum terhubung"
@@ -61,6 +64,7 @@ internal object TuturiumCloud {
     private val archiveRevision = MutableStateFlow(0)
     val restoredArchives = archiveRevision.asStateFlow()
 
+    @Volatile private var manualBackupJob: Job? = null
     @Volatile private var token: String? = null
     @Volatile private var authorizedAt = 0L
     @Volatile private var requiresConsent = false
@@ -161,9 +165,23 @@ internal object TuturiumCloud {
     }
 
     fun requestBackup(context: Context) {
-        if (state.value.busy || state.value.email == null) return
+        if (state.value.busy || state.value.manualBackupActive || state.value.email == null) return
         waiting("Menyiapkan cadangan…")
-        scope.launch { runBackup(context.applicationContext, manual = true) }
+        mutable.update { it.copy(manualBackupActive = true, sentBytes = 0, transferBytes = 0) }
+        manualBackupJob = scope.launch {
+            runBackup(context.applicationContext, manual = true)
+        }.also { job ->
+            job.invokeOnCompletion { error ->
+                if (error is CancellationException) message("Pencadangan dibatalkan.")
+                mutable.update { it.copy(manualBackupActive = false, busy = false, sentBytes = 0, transferBytes = 0) }
+            }
+        }
+    }
+
+    fun cancelManualBackup() {
+        if (!state.value.manualBackupActive) return
+        waiting("Membatalkan cadangan…")
+        manualBackupJob?.cancel()
     }
 
     suspend fun runScheduledBackup(context: Context): Boolean = runBackup(context, manual = false)
@@ -199,7 +217,7 @@ internal object TuturiumCloud {
                 !manual
             } finally {
                 BackupNotification.hide(context)
-                mutable.update { it.copy(busy = false) }
+                mutable.update { it.copy(busy = false, sentBytes = 0, transferBytes = 0) }
             }
         }
     }
@@ -260,7 +278,15 @@ internal object TuturiumCloud {
         val saved = prefs(context)
         waiting(if (publish) "Mencadangkan ke Google Drive…" else "Memeriksa cadangan Google Drive…")
         val result = IncrementalDriveArchive(context, api).sync(
-            saved.getString("v2_index_md5", null), saved.getString("last_remote_md5", null), publish
+            saved.getString("v2_index_md5", null), saved.getString("last_remote_md5", null), publish,
+            onProgress = { sent, total ->
+                val state = mutable.value
+                if (total != state.transferBytes || (sent * 100 / total.coerceAtLeast(1) !=
+                        state.sentBytes * 100 / state.transferBytes.coerceAtLeast(1))) {
+                    mutable.update { it.copy(sentBytes = sent, transferBytes = total,
+                        message = if (total <= 0) "Memverifikasi cadangan…" else it.message) }
+                }
+            }
         ) { archiveRevision.update { it + 1 } }
         val timestamp = result.time.takeIf { it > 0 } ?: saved.getLong("last_synced", 0L)
         val size = result.bytes.takeIf { it > 0 } ?: saved.getLong("backup_bytes", 0L)

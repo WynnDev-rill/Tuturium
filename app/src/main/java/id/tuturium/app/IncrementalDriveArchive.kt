@@ -20,7 +20,8 @@ internal class IncrementalDriveArchive(private val context: Context, private val
     private data class Packed(val manifest: JSONObject, val assets: List<LocalAsset>)
     private val archive = DriveArchive(context)
 
-    fun sync(previous: String?, lastLegacy: String?, publish: Boolean, onRestored: () -> Unit): Result {
+    fun sync(previous: String?, lastLegacy: String?, publish: Boolean,
+        onProgress: (Long, Long) -> Unit = { _, _ -> }, onRestored: () -> Unit): Result {
         val work = kotlin.io.path.createTempDirectory(context.cacheDir.toPath(), "cloud-v2-").toFile()
         try {
             val remote = api.findArchive(INDEX)
@@ -68,18 +69,30 @@ internal class IncrementalDriveArchive(private val context: Context, private val
                 remote?.modifiedAt ?: legacy?.modifiedAt ?: 0, legacy?.md5)
             val local = pack(work, "after")
             val known = remoteIndex?.assets.orEmpty().associateBy { it.sha }.toMutableMap()
-            val assets = local.assets.map { value ->
-                val existing = known[value.hash] ?: run {
-                    val name = "tuturium-asset-${value.hash}.bin"
-                    val md5 = DriveAppDataClient.checksum(value.file)
-                    val found = api.findArchive(name)
-                    require(found == null || found.md5 == md5) { "Isi berkas cadangan Drive tidak cocok." }
-                    val confirmed = found ?: api.upload(value.file, null, name, "application/octet-stream")
-                    require(confirmed.md5 == md5) { "Drive belum memverifikasi berkas cadangan." }
-                    Asset(value.path, value.hash, md5, value.file.length(), confirmed.id).also { known[value.hash] = it }
+            val pending = local.assets.distinctBy { it.hash }.mapNotNull { value ->
+                if (known.containsKey(value.hash)) return@mapNotNull null
+                val name = "tuturium-asset-${value.hash}.bin"
+                val md5 = DriveAppDataClient.checksum(value.file)
+                val found = api.findArchive(name)
+                if (found == null) Triple(value, name, md5)
+                else {
+                    require(found.md5 == md5) { "Isi berkas cadangan Drive tidak cocok." }
+                    known[value.hash] = Asset(value.path, value.hash, md5, value.file.length(), found.id)
+                    null
                 }
-                existing.copy(path = value.path)
             }
+            val total = pending.sumOf { (asset, _, _) -> asset.file.length() }
+            var sent = 0L
+            if (total > 0) onProgress(0, total)
+            pending.forEach { (value, name, md5) ->
+                val confirmed = api.upload(value.file, null, name, "application/octet-stream") {
+                    onProgress(sent + it, total)
+                }
+                require(confirmed.md5 == md5) { "Drive belum memverifikasi berkas cadangan." }
+                known[value.hash] = Asset(value.path, value.hash, md5, value.file.length(), confirmed.id)
+                sent += value.file.length()
+            }
+            val assets = local.assets.map { known.getValue(it.hash).copy(path = it.path) }
             val next = Index(local.manifest, assets)
             val newIndex = File(work, "new.index")
             writeIndex(newIndex, next)
@@ -87,7 +100,10 @@ internal class IncrementalDriveArchive(private val context: Context, private val
             if (remote?.md5 != digest) {
                 val latest = api.findArchive(INDEX)
                 if (latest != remote) throw CloudAccessException("Cadangan berubah di perangkat lain. Coba cadangkan lagi.")
-                require(api.upload(newIndex, remote, INDEX, "application/json").md5 == digest) {
+                if (total > 0) onProgress(0, 0) else onProgress(0, newIndex.length())
+                require(api.upload(newIndex, remote, INDEX, "application/json") {
+                    if (total == 0L) onProgress(it, newIndex.length())
+                }.md5 == digest) {
                     "Drive belum memverifikasi indeks cadangan."
                 }
                 return Result(digest, next.assetBytes + newIndex.length(), true, restored, System.currentTimeMillis(), legacy?.md5)

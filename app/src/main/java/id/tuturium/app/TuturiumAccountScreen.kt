@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Email
@@ -194,16 +195,32 @@ private fun DriveBackupScreen(cloud: TuturiumCloudState, onBack: () -> Unit, onL
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Cadangan terakhir: $date", color = Color.White, style = MaterialTheme.typography.titleMedium)
                 Text("Ukuran: $size", color = accountMuted, style = MaterialTheme.typography.bodyMedium)
-                Text(cloud.message, color = if (cloud.failed) accountDanger else accountMuted,
-                    style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(4.dp))
-                Button(onClick = { TuturiumCloud.requestBackup(context) }, enabled = cloud.email != null && !cloud.busy,
-                    colors = ButtonDefaults.buttonColors(containerColor = accountAccent)) {
-                    if (cloud.busy) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(10.dp))
+                if (cloud.busy) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (cloud.transferBytes > 0) {
+                            LinearProgressIndicator(
+                                progress = { (cloud.sentBytes.toDouble() / cloud.transferBytes).toFloat().coerceIn(0f, 1f) },
+                                modifier = Modifier.weight(1f), color = accountAccent)
+                        } else LinearProgressIndicator(modifier = Modifier.weight(1f), color = accountAccent)
+                        if (cloud.manualBackupActive) {
+                            IconButton(onClick = { TuturiumCloud.cancelManualBackup() }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Batalkan cadangan", tint = accountMuted)
+                            }
+                        }
                     }
-                    Text("Cadangkan")
+                    val status = if (cloud.transferBytes > 0 && !cloud.message.startsWith("Membatalkan")) {
+                        val sent = android.text.format.Formatter.formatShortFileSize(context, cloud.sentBytes)
+                        val total = android.text.format.Formatter.formatShortFileSize(context, cloud.transferBytes)
+                        val pct = cloud.sentBytes * 100 / cloud.transferBytes
+                        "Mengunggah: $sent dari $total ($pct%)"
+                    } else cloud.message
+                    Text(status, color = accountMuted, style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text(cloud.message, color = if (cloud.failed) accountDanger else accountMuted,
+                        style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(4.dp))
+                    Button(onClick = { TuturiumCloud.requestBackup(context) }, enabled = cloud.email != null,
+                        colors = ButtonDefaults.buttonColors(containerColor = accountAccent)) { Text("Cadangkan") }
                 }
                 if (cloud.failed && cloud.email != null) {
                     TextButton(onClick = onLink, enabled = !cloud.busy) { Text("Coba lagi") }

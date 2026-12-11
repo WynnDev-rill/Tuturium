@@ -16,7 +16,7 @@ internal interface DriveBackupTransport {
     fun findArchive(name: String = DriveAppDataClient.FILE_NAME): DriveAppDataClient.RemoteFile?
     fun download(remote: DriveAppDataClient.RemoteFile, destination: File, maxBytes: Long = DriveArchive.MAX_ARCHIVE_BYTES)
     fun upload(source: File, existing: DriveAppDataClient.RemoteFile?, name: String = DriveAppDataClient.FILE_NAME,
-        mime: String = "application/zip"): DriveAppDataClient.RemoteFile
+        mime: String = "application/zip", onBytes: (Long) -> Unit = {}): DriveAppDataClient.RemoteFile
 }
 
 internal class DriveAppDataClient(private val token: String, private val requireNetwork: () -> Unit = {}) :
@@ -72,7 +72,7 @@ internal class DriveAppDataClient(private val token: String, private val require
         }
     }
 
-    override fun upload(source: File, existing: RemoteFile?, name: String, mime: String): RemoteFile {
+    override fun upload(source: File, existing: RemoteFile?, name: String, mime: String, onBytes: (Long) -> Unit): RemoteFile {
         require(source.isFile && source.length() > 0)
         val endpoint = if (existing == null)
             "$UPLOAD/files?uploadType=resumable&fields=id,md5Checksum"
@@ -104,6 +104,7 @@ internal class DriveAppDataClient(private val token: String, private val require
         }
         val length = source.length()
         var offset = 0L
+        var reported = 0L
         var stalls = 0
         RandomAccessFile(source, "r").use { file ->
             while (offset < length) {
@@ -126,6 +127,11 @@ internal class DriveAppDataClient(private val token: String, private val require
                             requireNetwork()
                             output.write(buffer, 0, n)
                             remaining -= n
+                            val written = offset + size - remaining
+                            if (written > reported) {
+                                reported = written
+                                onBytes(written)
+                            }
                         }
                     }
                     val status = request.responseCode
