@@ -12,7 +12,15 @@ import java.io.RandomAccessFile
 
 /** Small Drive v3 REST client. Uses only drive.appdata and never persists tokens.
  * All methods block and must run on Dispatchers.IO, not the UI thread. */
-internal class DriveAppDataClient(private val token: String, private val requireNetwork: () -> Unit = {}) {
+internal interface DriveBackupTransport {
+    fun findArchive(name: String = DriveAppDataClient.FILE_NAME): DriveAppDataClient.RemoteFile?
+    fun download(remote: DriveAppDataClient.RemoteFile, destination: File, maxBytes: Long = DriveArchive.MAX_ARCHIVE_BYTES)
+    fun upload(source: File, existing: DriveAppDataClient.RemoteFile?, name: String = DriveAppDataClient.FILE_NAME,
+        mime: String = "application/zip"): DriveAppDataClient.RemoteFile
+}
+
+internal class DriveAppDataClient(private val token: String, private val requireNetwork: () -> Unit = {}) :
+    DriveBackupTransport {
     init { require(token.isNotBlank()) }
 
     data class RemoteFile(val id: String, val md5: String?, val bytes: Long = 0, val modifiedAt: Long = 0)
@@ -20,7 +28,7 @@ internal class DriveAppDataClient(private val token: String, private val require
     fun accountEmail(): String? = json("$API/about?fields=user(emailAddress)")
         .optJSONObject("user")?.optString("emailAddress")?.takeIf(String::isNotBlank)
 
-    fun findArchive(name: String = FILE_NAME): RemoteFile? {
+    override fun findArchive(name: String): RemoteFile? {
         require(name.matches(Regex("[a-z0-9.-]+")) )
         val query = URLEncoder.encode("name = '$name' and trashed = false", "UTF-8")
         val url = "$API/files?spaces=appDataFolder&q=$query&fields=nextPageToken,files(id,name,md5Checksum,size,modifiedTime)&pageSize=100"
@@ -39,7 +47,7 @@ internal class DriveAppDataClient(private val token: String, private val require
         return null
     }
 
-    fun download(remote: RemoteFile, destination: File, maxBytes: Long = DriveArchive.MAX_ARCHIVE_BYTES) {
+    override fun download(remote: RemoteFile, destination: File, maxBytes: Long) {
         val conn = connection("$API/files/${remote.id}?alt=media", "GET")
         try {
             checkResponse(conn)
@@ -48,11 +56,11 @@ internal class DriveAppDataClient(private val token: String, private val require
                     val buffer = ByteArray(65536)
                     var bytes = 0L
                     while (true) {
+                        requireNetwork()
                         val read = input.read(buffer)
                         if (read < 0) break
                         bytes += read
                         if (bytes > maxBytes) throw CloudAccessException("Arsip Drive terlalu besar.")
-                        requireNetwork()
                         out.write(buffer, 0, read)
                     }
                 }
@@ -64,7 +72,7 @@ internal class DriveAppDataClient(private val token: String, private val require
         }
     }
 
-    fun upload(source: File, existing: RemoteFile?, name: String = FILE_NAME, mime: String = "application/zip"): RemoteFile {
+    override fun upload(source: File, existing: RemoteFile?, name: String, mime: String): RemoteFile {
         require(source.isFile && source.length() > 0)
         val endpoint = if (existing == null)
             "$UPLOAD/files?uploadType=resumable&fields=id,md5Checksum"

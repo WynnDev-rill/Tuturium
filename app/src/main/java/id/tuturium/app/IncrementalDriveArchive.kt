@@ -10,7 +10,7 @@ import java.util.zip.ZipOutputStream
 
 /** Immutable content objects are shared even when two independent books contain identical bytes.
  * A small index is published only after all referenced uploads were verified by Drive. */
-internal class IncrementalDriveArchive(private val context: Context, private val api: DriveAppDataClient) {
+internal class IncrementalDriveArchive(private val context: Context, private val api: DriveBackupTransport) {
     data class Asset(val path: String, val sha: String, val md5: String, val length: Long, val id: String)
     data class Index(val manifest: JSONObject, val assets: List<Asset>) {
         val assetBytes: Long get() = assets.distinctBy { it.sha }.sumOf { it.length }

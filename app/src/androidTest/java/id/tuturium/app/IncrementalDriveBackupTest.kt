@@ -40,6 +40,78 @@ class IncrementalDriveBackupTest {
         } finally { dir.deleteRecursively() }
     }
 
+    @Test fun progressOnlyUploadsTheIndexAndFreshRestoreRecoversPdfCoverAndProgress() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val library = Library.get(context)
+        val book = library.add("Paket uji", "PDF",
+            ReadingDocument(listOf(Section("Bab", "Cadangkan buku, sampul, dan posisi baca."))))
+        val pdf = File.createTempFile("drive-source-", ".pdf", context.cacheDir)
+        pdf.writeText("%PDF-1.4\n%%EOF")
+        val legacyCover = File(context.noBackupFilesDir, "book-covers/${book.id}.jpg")
+        val bitmap = android.graphics.Bitmap.createBitmap(48, 64, android.graphics.Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(android.graphics.Color.RED)
+        legacyCover.parentFile?.mkdirs()
+        legacyCover.outputStream().use { assertTrue(bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, it)) }
+        bitmap.recycle()
+        val jpeg = legacyCover.readBytes()
+        val fake = MemoryDrive()
+        val zipped = File.createTempFile("drive-old-", ".zip", context.cacheDir)
+        val archive = IncrementalDriveArchive(context, fake)
+        try {
+            library.saveOriginalPdf(book.id, pdf)
+            DriveArchive(context).export(zipped)
+            val legacy = fake.upload(zipped, null)
+            fake.sent.clear()
+            val first = archive.sync(null, legacy.md5, true) {}
+            assertNotNull(first.digest)
+            assertTrue(fake.sent.any { it.startsWith("tuturium-asset-") })
+            fake.sent.clear()
+            library.position(book.id, 0, 5)
+            val moved = archive.sync(first.digest, legacy.md5, true) {}
+            assertEquals(listOf(IncrementalDriveArchive.INDEX), fake.sent)
+            assertNotEquals(first.digest, moved.digest)
+            fake.sent.clear()
+            archive.sync(moved.digest, legacy.md5, true) {}
+            assertTrue(fake.sent.isEmpty())
+            assertEquals(legacy, fake.findArchive())
+            // Remove the local rows and actual files, as after a fresh installation.
+            library.writableDatabase.delete("books", "id = ?", arrayOf(book.id))
+            library.originalPdf(book.id)?.delete()
+            File(context.filesDir, "books/${book.id}.json").delete()
+            BookCovers.purge(context, book.id)
+            archive.sync(null, null, false) {}
+            assertTrue(fake.sent.isEmpty())
+            assertEquals(5, library.book(book.id)?.wordOffset)
+            assertArrayEquals(pdf.readBytes(), library.originalPdf(book.id)?.readBytes())
+            assertArrayEquals(jpeg, BookCovers.snapshot(context, book.id)?.jpeg)
+        } finally {
+            pdf.delete()
+            zipped.delete()
+            library.delete(book.id)
+            library.deletePermanently(book.id)
+        }
+    }
+
+    private class MemoryDrive : DriveBackupTransport {
+        private data class Stored(val remote: DriveAppDataClient.RemoteFile, val data: ByteArray)
+        private val files = mutableMapOf<String, Stored>()
+        val sent = mutableListOf<String>()
+        override fun findArchive(name: String) = files[name]?.remote
+        override fun upload(source: File, existing: DriveAppDataClient.RemoteFile?, name: String,
+            mime: String): DriveAppDataClient.RemoteFile {
+            val value = DriveAppDataClient.RemoteFile(existing?.id ?: "file-${files.size}",
+                DriveAppDataClient.checksum(source), source.length(), System.currentTimeMillis())
+            files[name] = Stored(value, source.readBytes())
+            sent.add(name)
+            return value
+        }
+        override fun download(remote: DriveAppDataClient.RemoteFile, destination: File, maxBytes: Long) {
+            val bytes = files.values.single { it.remote.id == remote.id }.data
+            require(bytes.size <= maxBytes)
+            destination.writeBytes(bytes)
+        }
+    }
+
     @Test fun newerBookmarkCanBeRestoredWithoutReplacingNewerReadingPosition() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val library = Library.get(context)
