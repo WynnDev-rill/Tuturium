@@ -180,3 +180,8 @@
 - Cadangan awal dan pemulihan antrean mengikuti throughput sintesis. Antrean memiliki batas waktu dan ruang agar disk tetap terkendali.
 - Pada Android 10 ke atas, cache ulang dapat menyimpan Opus saat antrean aman. PCM tetap dipakai untuk sintesis langsung dan sebagai cadangan cache bila codec tidak tersedia.
 - [Hasil benchmark dan metode pengujian](https://github.com/WynnDev-rill/Tuturium/blob/main/docs/supertonic-adaptive.md).
+
+## 1.3.53
+- Akun → Penyimpanan Google Drive menampilkan cadangan terakhir, ukuran, tombol Cadangkan, jadwal, dan pilihan data seluler. Mode manual mematikan jadwal, bukan penyimpanan lokal.
+- Cadangan Drive sekarang memakai indeks kecil dan berkas berdasarkan hash; isi PDF, teks, dan sampul yang sama tidak dikirim berulang. Cadangan ZIP lama tetap tersedia untuk pemulihan/migrasi.
+- Progres dan markah memiliki revisi yang terpisah. Tindakan Keluar akun memakai warna merah.

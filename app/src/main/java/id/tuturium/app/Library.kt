@@ -24,7 +24,7 @@ data class Book(
 data class Bookmark(val index: Int, val excerpt: String)
 
 class Library private constructor(context: Context) :
-    SQLiteOpenHelper(context, "library.db", null, 5) {
+    SQLiteOpenHelper(context, "library.db", null, 6) {
     private val appContext = context.applicationContext
     private val folder = File(context.filesDir, "books").apply { mkdirs() }
 
@@ -33,7 +33,7 @@ class Library private constructor(context: Context) :
             """CREATE TABLE books (id TEXT PRIMARY KEY, title TEXT NOT NULL, format TEXT NOT NULL,
                 count INTEGER NOT NULL, position INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL,
                 deleted_at INTEGER NOT NULL DEFAULT 0, words INTEGER NOT NULL DEFAULT 0,
-                created INTEGER NOT NULL DEFAULT 0, word_offset INTEGER NOT NULL DEFAULT 0)"""
+                created INTEGER NOT NULL DEFAULT 0, word_offset INTEGER NOT NULL DEFAULT 0, marks_updated INTEGER NOT NULL DEFAULT 0)"""
         )
         db.execSQL(
             """CREATE TABLE bookmarks (book TEXT REFERENCES books(id) ON DELETE CASCADE,
@@ -49,6 +49,7 @@ class Library private constructor(context: Context) :
     override fun onConfigure(db: SQLiteDatabase) = db.setForeignKeyConstraintsEnabled(true)
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 5) createTombstones(db)
+        if (oldVersion < 6) db.execSQL("ALTER TABLE books ADD COLUMN marks_updated INTEGER NOT NULL DEFAULT 0")
         if (oldVersion < 2) db.execSQL("ALTER TABLE books ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0")
         if (oldVersion < 4) db.execSQL("ALTER TABLE books ADD COLUMN word_offset INTEGER NOT NULL DEFAULT 0")
         if (oldVersion < 3) {
@@ -303,7 +304,7 @@ class Library private constructor(context: Context) :
                 })
             }
             db.update("books", ContentValues().apply {
-                put("updated", System.currentTimeMillis())
+                put("marks_updated", System.currentTimeMillis())
             }, "id = ?", arrayOf(id))
             db.setTransactionSuccessful()
         } finally {
@@ -313,13 +314,17 @@ class Library private constructor(context: Context) :
     }
 
 
+    internal fun bookmarkRevision(id: String): Long = readableDatabase.query(
+        "books", arrayOf("marks_updated"), "id = ?", arrayOf(id), null, null, null
+    ).use { if (it.moveToFirst()) it.getLong(0) else 0 }
+
     /** Source files are immutable for a book ID. Restore missing files even
      * when the device already has newer progress, title or bookmarks. */
     @Synchronized
     internal fun restoreCloudBook(
         incoming: Book, deleted: Boolean, sections: File,
         marks: List<Bookmark>, originalPdf: File?,
-        coverRevision: Long? = null, coverJpeg: File? = null
+        coverRevision: Long? = null, coverJpeg: File? = null, marksRevision: Long = 0
     ): Boolean {
         require(UUID.fromString(incoming.id).toString() == incoming.id)
         val db = writableDatabase
@@ -338,31 +343,41 @@ class Library private constructor(context: Context) :
         // changes can be committed while immutable contents are being copied.
         db.beginTransaction()
         try {
-            val old = db.query("books", arrayOf("updated"), "id = ?",
+            val old = db.query("books", arrayOf("updated", "marks_updated"), "id = ?",
                 arrayOf(incoming.id), null, null, null).use {
-                if (it.moveToFirst()) it.getLong(0) else null
+                if (it.moveToFirst()) it.getLong(0) to it.getLong(1) else null
             }
-            if (old != null && old >= incoming.updated) return false
-            val values = ContentValues().apply {
-                put("id", incoming.id)
-                put("title", incoming.title.take(200))
-                put("format", incoming.format)
-                put("count", incoming.count)
-                put("position", incoming.position.coerceIn(0, incoming.count))
-                put("word_offset", incoming.wordOffset.coerceAtLeast(0))
-                put("words", incoming.words)
-                put("created", incoming.created)
-                put("updated", incoming.updated)
-                put("deleted_at", if (deleted) incoming.updated.coerceAtLeast(1L) else 0L)
+            val newBookMetadata = old == null || incoming.updated > old.first
+            val newMarks = old == null || marksRevision > old.second ||
+                (marksRevision == 0L && old.second == 0L && newBookMetadata)
+            if (!newBookMetadata && !newMarks) return false
+            if (newBookMetadata) {
+                val values = ContentValues().apply {
+                    put("id", incoming.id)
+                    put("title", incoming.title.take(200))
+                    put("format", incoming.format)
+                    put("count", incoming.count)
+                    put("position", incoming.position.coerceIn(0, incoming.count))
+                    put("word_offset", incoming.wordOffset.coerceAtLeast(0))
+                    put("words", incoming.words)
+                    put("created", incoming.created)
+                    put("updated", incoming.updated)
+                    put("deleted_at", if (deleted) incoming.updated.coerceAtLeast(1L) else 0L)
+                }
+                if (old == null) db.insertOrThrow("books", null, values)
+                else db.update("books", values, "id = ?", arrayOf(incoming.id))
             }
-            db.insertWithOnConflict("books", null, values, SQLiteDatabase.CONFLICT_REPLACE)
-            db.delete("bookmarks", "book = ?", arrayOf(incoming.id))
-            marks.forEach { mark ->
-                db.insertWithOnConflict("bookmarks", null, ContentValues().apply {
-                    put("book", incoming.id)
-                    put("position", mark.index)
-                    put("excerpt", mark.excerpt.take(180))
-                }, SQLiteDatabase.CONFLICT_REPLACE)
+            if (newMarks) {
+                db.update("books", ContentValues().apply { put("marks_updated", marksRevision) },
+                    "id = ?", arrayOf(incoming.id))
+                db.delete("bookmarks", "book = ?", arrayOf(incoming.id))
+                marks.forEach { mark ->
+                    db.insertWithOnConflict("bookmarks", null, ContentValues().apply {
+                        put("book", incoming.id)
+                        put("position", mark.index)
+                        put("excerpt", mark.excerpt.take(180))
+                    }, SQLiteDatabase.CONFLICT_REPLACE)
+                }
             }
             db.setTransactionSuccessful()
         } finally {

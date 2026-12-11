@@ -1,0 +1,179 @@
+package id.tuturium.app
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+/** Immutable content objects are shared even when two independent books contain identical bytes.
+ * A small index is published only after all referenced uploads were verified by Drive. */
+internal class IncrementalDriveArchive(private val context: Context, private val api: DriveAppDataClient) {
+    data class Asset(val path: String, val sha: String, val md5: String, val length: Long, val id: String)
+    data class Index(val manifest: JSONObject, val assets: List<Asset>) {
+        val assetBytes: Long get() = assets.distinctBy { it.sha }.sumOf { it.length }
+    }
+    data class Result(val digest: String?, val bytes: Long, val wrote: Boolean, val restored: Boolean, val time: Long, val legacyDigest: String? = null)
+    private data class LocalAsset(val path: String, val file: File, val hash: String)
+    private data class Packed(val manifest: JSONObject, val assets: List<LocalAsset>)
+    private val archive = DriveArchive(context)
+
+    fun sync(previous: String?, lastLegacy: String?, publish: Boolean, onRestored: () -> Unit): Result {
+        val work = kotlin.io.path.createTempDirectory(context.cacheDir.toPath(), "cloud-v2-").toFile()
+        try {
+            val remote = api.findArchive(INDEX)
+            var remoteIndex: Index? = null
+            var legacy: DriveAppDataClient.RemoteFile? = null
+            var restored = false
+            val indexFile = File(work, "remote.index")
+            if (remote != null) {
+                api.download(remote, indexFile, MAX_INDEX_BYTES)
+                remoteIndex = readIndex(indexFile)
+                if (remote.md5 == null || remote.md5 != previous) {
+                    val local = pack(work, "before")
+                    val localBySha = local.assets.associateBy { it.hash }
+                    val downloaded = mutableMapOf<String, File>()
+                    val restoreFile = File(work, "restore.zip")
+                    writeRestore(restoreFile, remoteIndex) { asset ->
+                        localBySha[asset.sha]?.file ?: downloaded.getOrPut(asset.sha) {
+                            File(work, asset.sha).also {
+                                api.download(DriveAppDataClient.RemoteFile(asset.id, asset.md5), it, asset.length)
+                                require(it.length() == asset.length &&
+                                    DriveAppDataClient.checksum(it, "SHA-256") == asset.sha) { "Isi cadangan Drive tidak cocok." }
+                            }
+                        }
+                    }
+                    archive.restore(restoreFile)
+                    restoreFile.delete()
+                    File(work, "before").deleteRecursively()
+                    downloaded.values.forEach { it.delete() }
+                    restored = true
+                    onRestored()
+                }
+            } else {
+                // Keep the old ZIP intact, so this upgrade never discards the only usable backup.
+                legacy = api.findArchive()
+                if (legacy != null && (legacy.md5 == null || legacy.md5 != lastLegacy)) {
+                    val restoreFile = File(work, "legacy.zip")
+                    api.download(legacy, restoreFile)
+                    archive.restore(restoreFile)
+                    restored = true
+                    onRestored()
+                    restoreFile.delete()
+                }
+            }
+            if (!publish) return Result(remote?.md5, remoteIndex?.let { it.assetBytes + indexFile.length() } ?: legacy?.bytes ?: 0, false, restored,
+                remote?.modifiedAt ?: legacy?.modifiedAt ?: 0, legacy?.md5)
+            val local = pack(work, "after")
+            val known = remoteIndex?.assets.orEmpty().associateBy { it.sha }.toMutableMap()
+            val assets = local.assets.map { value ->
+                val existing = known[value.hash] ?: run {
+                    val name = "tuturium-asset-${value.hash}.bin"
+                    val md5 = DriveAppDataClient.checksum(value.file)
+                    val found = api.findArchive(name)
+                    require(found == null || found.md5 == md5) { "Isi berkas cadangan Drive tidak cocok." }
+                    val confirmed = found ?: api.upload(value.file, null, name, "application/octet-stream")
+                    require(confirmed.md5 == md5) { "Drive belum memverifikasi berkas cadangan." }
+                    Asset(value.path, value.hash, md5, value.file.length(), confirmed.id).also { known[value.hash] = it }
+                }
+                existing.copy(path = value.path)
+            }
+            val next = Index(local.manifest, assets)
+            val newIndex = File(work, "new.index")
+            writeIndex(newIndex, next)
+            val digest = DriveAppDataClient.checksum(newIndex)
+            if (remote?.md5 != digest) {
+                val latest = api.findArchive(INDEX)
+                if (latest != remote) throw CloudAccessException("Cadangan berubah di perangkat lain. Coba cadangkan lagi.")
+                require(api.upload(newIndex, remote, INDEX, "application/json").md5 == digest) {
+                    "Drive belum memverifikasi indeks cadangan."
+                }
+                return Result(digest, next.assetBytes + newIndex.length(), true, restored, System.currentTimeMillis(), legacy?.md5)
+            }
+            return Result(digest, next.assetBytes + newIndex.length(), false, restored, remote?.modifiedAt ?: 0, legacy?.md5)
+        } finally {
+            work.deleteRecursively()
+        }
+    }
+
+    private fun pack(work: File, name: String): Packed {
+        val zip = File(work, "$name.zip")
+        archive.export(zip)
+        val dir = File(work, name).apply { mkdir() }
+        val entries = mutableListOf<LocalAsset>()
+        var manifest: JSONObject? = null
+        try {
+            ZipInputStream(zip.inputStream().buffered()).use { input ->
+                while (true) {
+                    val entry = input.nextEntry ?: break
+                    if (entry.name == "manifest.json") {
+                        manifest = JSONObject(input.readBytes().toString(Charsets.UTF_8))
+                    } else {
+                        require(PATH.matches(entry.name))
+                        val output = File(dir, entry.name.substringAfterLast('/'))
+                        output.outputStream().buffered().use { input.copyTo(it) }
+                        entries.add(LocalAsset(entry.name, output, DriveAppDataClient.checksum(output, "SHA-256")))
+                    }
+                }
+            }
+        } finally { zip.delete() }
+        return Packed(checkNotNull(manifest), entries)
+    }
+
+    companion object {
+        internal const val INDEX = "tuturium-cloud-v2-index.json"
+        private const val MAX_INDEX_BYTES = 16L * 1024 * 1024
+        private val PATH = Regex("books/[0-9a-f-]{36}\\.(json|pdf|jpg)")
+        private val ID = Regex("[a-zA-Z0-9_-]{1,200}")
+        private val SHA = Regex("[0-9a-f]{64}")
+        private val MD5 = Regex("[0-9a-f]{32}")
+
+        fun writeIndex(file: File, index: Index) {
+            val list = JSONArray()
+            index.assets.sortedBy { it.path }.forEach {
+                list.put(JSONObject().put("path", it.path).put("sha", it.sha).put("md5", it.md5)
+                    .put("bytes", it.length).put("id", it.id))
+            }
+            file.writeText(JSONObject().put("schema", 1).put("manifest", index.manifest)
+                .put("assets", list).toString())
+            require(file.length() <= MAX_INDEX_BYTES) { "Indeks cadangan terlalu besar." }
+        }
+
+        fun readIndex(file: File): Index {
+            require(file.length() in 1..MAX_INDEX_BYTES)
+            val value = JSONObject(file.readText())
+            require(value.getInt("schema") == 1)
+            val list = value.getJSONArray("assets")
+            require(list.length() <= 10_000)
+            val used = mutableSetOf<String>()
+            var total = 0L
+            val assets = (0 until list.length()).map { i ->
+                val item = list.getJSONObject(i)
+                val entry = Asset(item.getString("path"), item.getString("sha"), item.getString("md5"),
+                    item.getLong("bytes"), item.getString("id"))
+                require(PATH.matches(entry.path) && used.add(entry.path) && ID.matches(entry.id) &&
+                    SHA.matches(entry.sha) && MD5.matches(entry.md5) && entry.length in 1..DriveArchive.MAX_ARCHIVE_BYTES)
+                total += entry.length
+                require(total <= DriveArchive.MAX_ARCHIVE_BYTES)
+                entry
+            }
+            return Index(value.getJSONObject("manifest"), assets)
+        }
+
+        fun writeRestore(file: File, index: Index, resolve: (Asset) -> File) {
+            ZipOutputStream(file.outputStream().buffered()).use { zip ->
+                fun entry(path: String, add: () -> Unit) {
+                    zip.putNextEntry(ZipEntry(path))
+                    add()
+                    zip.closeEntry()
+                }
+                entry("manifest.json") { zip.write(index.manifest.toString().toByteArray(Charsets.UTF_8)) }
+                index.assets.forEach { asset ->
+                    entry(asset.path) { resolve(asset).inputStream().buffered().use { it.copyTo(zip) } }
+                }
+            }
+        }
+    }
+}

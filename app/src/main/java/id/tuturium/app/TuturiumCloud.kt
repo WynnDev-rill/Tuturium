@@ -5,16 +5,15 @@ import android.os.SystemClock
 import com.google.android.gms.auth.api.identity.ClearTokenRequest
 import com.google.android.gms.auth.api.identity.Identity
 import kotlinx.coroutines.tasks.await
-import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -31,7 +30,7 @@ internal fun isMatchingDriveAccount(selected: String, authorized: String?): Bool
 internal open class CloudAccessException(message: String) : java.io.IOException(message)
 internal class DriveHttpException(val status: Int, message: String) : CloudAccessException(message)
 
-data class TuturiumCloudState(
+internal data class TuturiumCloudState(
     val email: String? = null,
     val displayName: String? = null,
     val photoUrl: String? = null,
@@ -39,7 +38,10 @@ data class TuturiumCloudState(
     val busy: Boolean = false,
     val message: String = "Masuk dengan Google untuk menggunakan penyimpanan Drive.",
     val lastSynced: Long = 0L,
-    val failed: Boolean = false
+    val failed: Boolean = false,
+    val backupBytes: Long = 0,
+    val backupFrequency: BackupFrequency = BackupFrequency.DAILY,
+    val backupCellular: Boolean = true
 ) {
     val driveStatus: String get() = when {
         email == null -> "Belum terhubung"
@@ -61,10 +63,6 @@ internal object TuturiumCloud {
 
     @Volatile private var token: String? = null
     @Volatile private var authorizedAt = 0L
-    private var pending: Job? = null
-    private var firstDirtyAt = 0L
-    private var lastDirtyAt = 0L
-    @Volatile private var retryAfter = 0L
     @Volatile private var requiresConsent = false
 
     val shouldReconnect: Boolean get() = state.value.email != null && !state.value.busy &&
@@ -86,7 +84,9 @@ internal object TuturiumCloud {
         val account = saved.getString("session_email", null) ?: return
         mutable.value = TuturiumCloudState(account, saved.getString("display_name", null),
             saved.getString("photo_url", null), message = "Google Drive akan diperiksa otomatis.",
-            lastSynced = saved.getLong("last_synced", 0L))
+            lastSynced = saved.getLong("last_synced", 0L), backupBytes = saved.getLong("backup_bytes", 0L),
+            backupFrequency = policy(context).frequency, backupCellular = policy(context).cellular)
+        DriveBackupJob.schedule(context, policy(context), true)
     }
 
     fun signIn(context: Context, email: String, displayName: String?, photoUrl: String?) {
@@ -100,12 +100,14 @@ internal object TuturiumCloud {
         prefs(context).edit().putString("session_email", account)
             .putString("display_name", name).putString("photo_url", photo).apply()
         mutable.value = TuturiumCloudState(account, name, photo,
-            message = "Memeriksa Google Drive…", lastSynced = previous?.lastSynced ?: 0L)
+            message = "Memeriksa Google Drive…", lastSynced = previous?.lastSynced ?: 0L,
+            backupBytes = previous?.backupBytes ?: 0, backupFrequency = policy(context).frequency,
+            backupCellular = policy(context).cellular)
+        DriveBackupJob.schedule(context, policy(context), true)
     }
 
     suspend fun connect(context: Context, account: String, accessToken: String) =
         withContext(Dispatchers.IO) {
-            cancelPending()
             mutex.withLock {
                 waiting("Memverifikasi akun Google Drive…")
                 val verifiedToken = try {
@@ -124,62 +126,91 @@ internal object TuturiumCloud {
                 if (!saved.edit().putString("account_email", account).commit()) {
                     throw CloudAccessException("Akun Drive tidak dapat disimpan di perangkat.")
                 }
-                syncWithRenewal(context, account, verifiedToken)
+                token = verifiedToken
+                authorizedAt = SystemClock.elapsedRealtime()
+                try {
+                    syncWithRenewal(context, account, verifiedToken, publish = false)
+                } catch (error: BackupNetworkUnavailable) {
+                    message(error.message.orEmpty())
+                }
                 requiresConsent = false
-                retryAfter = 0L
                 rememberDriveConsentAttempt(context)
                 mutable.update { it.copy(connected = true, failed = false) }
             }
         }
 
-    @Synchronized
-    fun markDirty(context: Context) {
-        val account = state.value
-        if (account.email == null || (token == null && account.lastSynced == 0L) || requiresConsent ||
-            SystemClock.elapsedRealtime() < retryAfter
-        ) return
-        lastDirtyAt = SystemClock.elapsedRealtime()
-        if (pending?.isActive == true) return
-        firstDirtyAt = lastDirtyAt
-        pending = scope.launch {
-            var waitMs: Long
-            do {
-                waitMs = synchronized(this@TuturiumCloud) {
-                    val due = minOf(firstDirtyAt + 120_000L, lastDirtyAt + 12_000L)
-                    (due - android.os.SystemClock.elapsedRealtime()).also {
-                        if (it <= 0L) pending = null
-                    }
-                }
-                if (waitMs > 0) delay(waitMs)
-            } while (waitMs > 0)
-            mutex.withLock {
-                val email = state.value.email ?: return@withLock
-                try {
-                    val currentToken = if (tokenExpired()) renewToken(context, email) else checkNotNull(token)
-                    syncWithRenewal(context, email, currentToken)
-                    retryAfter = 0L
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: DriveConsentRequired) {
-                    requiresConsent = true
-                    driveFailure(error.message.orEmpty())
-                } catch (error: DriveHttpException) {
-                    if (error.status == 401 || error.status == 403) token = null
-                    retryAfter = SystemClock.elapsedRealtime() + 60_000L
-                    driveFailure(error.message.orEmpty())
-                } catch (error: Exception) {
-                    retryAfter = SystemClock.elapsedRealtime() + 60_000L
-                    driveFailure(googleAccessMessage(error, drive = true))
-                } finally {
-                    mutable.update { it.copy(busy = false) }
-                }
+    // Changes are saved locally. Never upload just because the reading position changed.
+    @Suppress("UNUSED_PARAMETER")
+    fun markDirty(context: Context) = Unit
+
+    fun policy(context: Context): BackupPolicy {
+        val p = prefs(context)
+        val frequency = runCatching { BackupFrequency.valueOf(p.getString("backup_frequency", "DAILY").orEmpty()) }
+            .getOrDefault(BackupFrequency.DAILY)
+        return BackupPolicy(frequency, p.getBoolean("backup_cellular", true))
+    }
+
+    fun setBackupPolicy(context: Context, next: BackupPolicy) {
+        prefs(context).edit().putString("backup_frequency", next.frequency.name)
+            .putBoolean("backup_cellular", next.cellular).apply()
+        mutable.update { it.copy(backupFrequency = next.frequency, backupCellular = next.cellular) }
+        DriveBackupJob.schedule(context, next, state.value.email != null, replace = true)
+    }
+
+    fun requestBackup(context: Context) {
+        if (state.value.busy || state.value.email == null) return
+        waiting("Menyiapkan cadangan…")
+        scope.launch { runBackup(context.applicationContext, manual = true) }
+    }
+
+    suspend fun runScheduledBackup(context: Context): Boolean = runBackup(context, manual = false)
+
+    private suspend fun runBackup(context: Context, manual: Boolean): Boolean = withContext(Dispatchers.IO) {
+        restoreIdentity(context)
+        mutex.withLock {
+            val email = state.value.email ?: return@withLock false
+            val current = policy(context)
+            if (!manual && !current.due(prefs(context).getLong("backup_last_check", 0), System.currentTimeMillis()))
+                return@withLock false
+            try {
+                current.requireNetwork(context)
+                waiting("Menyiapkan cadangan…")
+                val currentToken = if (tokenExpired()) renewToken(context, email) else checkNotNull(token)
+                syncWithRenewal(context, email, currentToken, publish = true, automatic = !manual)
+                mutable.update { it.copy(connected = true, failed = false) }
+                false
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: BackupNetworkUnavailable) {
+                message(error.message.orEmpty())
+                !manual && policy(context).frequency != BackupFrequency.MANUAL
+            } catch (error: DriveConsentRequired) {
+                requiresConsent = true
+                driveFailure(error.message.orEmpty())
+                false
+            } catch (error: Exception) {
+                driveFailure(googleAccessMessage(error, drive = true))
+                !manual
+            } finally {
+                mutable.update { it.copy(busy = false) }
             }
         }
     }
 
-    private suspend fun syncWithRenewal(context: Context, email: String, accessToken: String) {
+    private suspend fun syncWithRenewal(
+        context: Context, email: String, accessToken: String, publish: Boolean, automatic: Boolean = false
+    ) {
+        val job = kotlin.coroutines.coroutineContext[Job]
+        fun client(token: String) = DriveAppDataClient(token) {
+            job?.ensureActive()
+            val current = policy(context)
+            if (automatic && current.frequency == BackupFrequency.MANUAL) {
+                throw BackupNetworkUnavailable("Pencadangan otomatis nonaktif.")
+            }
+            current.requireNetwork(context)
+        }
         try {
-            sync(context.applicationContext, DriveAppDataClient(accessToken))
+            sync(context.applicationContext, client(accessToken), publish)
             if (token != accessToken) {
                 token = accessToken
                 authorizedAt = SystemClock.elapsedRealtime()
@@ -187,7 +218,7 @@ internal object TuturiumCloud {
         } catch (error: DriveHttpException) {
             if (error.status != 401) throw error
             clearCachedToken(context, accessToken)
-            sync(context.applicationContext, DriveAppDataClient(renewToken(context, email)))
+            sync(context.applicationContext, client(renewToken(context, email)), publish)
         }
     }
 
@@ -218,56 +249,40 @@ internal object TuturiumCloud {
         return accessToken
     }
 
-    private fun sync(context: Context, api: DriveAppDataClient) {
-        val remote = api.findArchive()
+    private fun sync(context: Context, api: DriveAppDataClient, publish: Boolean) {
         val saved = prefs(context)
-        if (remote != null && (remote.md5 == null || saved.getString("last_remote_md5", null) != remote.md5)) {
-            val file = File.createTempFile("tuturium-cloud-restore-", ".zip", context.cacheDir)
-            try {
-                waiting("Menyatukan pustaka dari Google Drive…")
-                api.download(remote, file)
-                DriveArchive(context).restore(file)
-                archiveRevision.update { it + 1 }
-            } finally {
-                file.delete()
-            }
-        }
-        val snapshot = File.createTempFile("tuturium-cloud-upload-", ".zip", context.cacheDir)
-        try {
-            waiting("Menyimpan pustaka ke Google Drive…")
-            DriveArchive(context).export(snapshot)
-            val digest = DriveAppDataClient.checksum(snapshot)
-            if (remote == null || remote.md5 != digest) {
-                val uploaded = api.upload(snapshot, remote)
-                if (uploaded.md5 != digest) throw CloudAccessException("Google Drive belum memverifikasi arsip.")
-            }
-            val syncedAt = System.currentTimeMillis()
-            saved.edit().putString("last_remote_md5", digest).putLong("last_synced", syncedAt).apply()
-            mutable.update { it.copy(busy = false, connected = true, failed = false,
-                message = "Tersinkronisasi ke Google Drive", lastSynced = syncedAt) }
-        } finally {
-            snapshot.delete()
-        }
+        waiting(if (publish) "Mencadangkan ke Google Drive…" else "Memeriksa cadangan Google Drive…")
+        val result = IncrementalDriveArchive(context, api).sync(
+            saved.getString("v2_index_md5", null), saved.getString("last_remote_md5", null), publish
+        ) { archiveRevision.update { it + 1 } }
+        val timestamp = result.time.takeIf { it > 0 } ?: saved.getLong("last_synced", 0L)
+        val size = result.bytes.takeIf { it > 0 } ?: saved.getLong("backup_bytes", 0L)
+        saved.edit().apply {
+            result.digest?.let { putString("v2_index_md5", it) }
+            result.legacyDigest?.let { putString("last_remote_md5", it) }
+            if (publish) putLong("backup_last_check", System.currentTimeMillis())
+            putLong("last_synced", timestamp).putLong("backup_bytes", size)
+        }.apply()
+        mutable.update { it.copy(busy = false, connected = true, failed = false, lastSynced = timestamp,
+            backupBytes = size, message = when {
+                result.wrote -> "Cadangan berhasil."
+                publish -> "Tidak ada perubahan untuk dicadangkan."
+                result.restored -> "Cadangan berhasil dipulihkan."
+                else -> "Google Drive terhubung."
+            }) }
     }
 
     fun driveFailure(text: String) {
         mutable.update { it.copy(connected = false, busy = false, failed = true, message = text) }
     }
 
-    @Synchronized
-    private fun cancelPending() {
-        pending?.cancel()
-        pending = null
-    }
-
     suspend fun disconnect(context: Context) {
-        cancelPending()
         mutex.withLock {
             token = null
             authorizedAt = 0L
-            retryAfter = 0L
             requiresConsent = false
             prefs(context).edit().remove("session_email").remove("display_name").remove("photo_url").apply()
+            DriveBackupJob.schedule(context, policy(context), false)
             mutable.value = TuturiumCloudState()
         }
     }
