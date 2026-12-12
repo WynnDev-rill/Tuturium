@@ -32,11 +32,11 @@ class OfflineVoiceRuntimeTest {
             for (enabled in listOf(false, true, false)) {
                 prefs.edit().putBoolean("nnapi", enabled).remove("failed").apply()
                 val text = if (enabled) "Hari ini kita membaca." else "Suara pembaca buku."
-                val clip = OfflineSynth.write(context, pack.voices.first(), text, wav, 10)
+                val clip = OfflineSynth.write(context, pack.voices.first(), text, wav, 22)
                 assertTrue(clip.durationMs > 100 && clip.cues.isNotEmpty())
                 assertTrue(wav.length() > 2000)
                 if (enabled) assertTrue(prefs.getBoolean("failed", false) ||
-                    prefs.getInt("true-10-count", 0) > 0)
+                    prefs.getInt("true-22-count", 0) > 0)
             }
         } finally {
             prefs.edit().putBoolean("nnapi", original).remove("failed").apply()

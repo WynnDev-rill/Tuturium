@@ -1,3 +1,8 @@
+## Tuturium 1.3.57
+
+- Otomatis menyesuaikan kualitas Supertonic dari riwayat sintesis, kecepatan baca, suhu, dan cadangan audio.
+- Ketuk Kualitas suara untuk memilih Otomatis atau 7, 10, 14, 18, dan 22 langkah. Sakelar NPU ada di bawahnya.
+
 ## Tuturium 1.3.56
 
 - Buka Profil → Supertonic untuk memilih kualitas suara. Otomatis mengikuti cadangan audio. Empat pilihan manual memakai 5, 6, 8 atau 10 langkah, dengan batas saat perangkat panas.

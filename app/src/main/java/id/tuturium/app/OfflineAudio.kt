@@ -29,6 +29,15 @@ internal class SupertonicBuffer(private val accelerated: Boolean = false) {
     private var measuredSteps = 8
     private var firstReadyAt = -1L
     private var previousSteps = 8
+    private val adaptiveVoice = AdaptiveVoice()
+
+    fun playbackSteps(context: Context, rate: Float, remaining: Long, filling: Boolean, thermal: Int): Int {
+        val quality = VoicePerformance.quality(context)
+        if (quality != VoiceQuality.AUTO) return quality.choose(0, thermal)
+        val cost = VoicePerformance.cost(context)
+        if (cost > 0f) return adaptiveVoice.select(cost, rate, remaining, filling, thermal)
+        return if (inferenceSteps(rate, remaining, filling, thermal) >= 8) 10 else 7
+    }
 
     fun generated(durationMs: Long, elapsedMs: Long, nowMs: Long, cacheHit: Boolean = false,
         steps: Int = 8) {
@@ -430,8 +439,7 @@ internal class OfflineAudio(
                                 startMs >= warmUntil && remaining / rate < translatedReserve.refillMs()) {
                                 onTranslationLookahead(pass, (remaining / rate).toDouble(), rate)
                             }
-                            val adaptive = buffer.inferenceSteps(rate, remaining, !started || recovering, thermal)
-                            val steps = VoicePerformance.quality(context).choose(adaptive, thermal)
+                            val steps = buffer.playbackSteps(context, rate, remaining, !started || recovering, thermal)
                             val compress = started && !recovering && buffer.compressionFits(rate, remaining, thermal)
                             val audio = synthesize(context, voice, pass.speech.text, file, steps, compress, pass.pauseAfterMs)
                             ensureActive()
@@ -485,7 +493,7 @@ private class PlaybackMetrics(private val startedAt: Long) {
     private var coldMs = -1L
     private var synthMs = 0L
     private var audioMs = 0L
-    private val stepCount = IntArray(11)
+    private val stepCount = IntArray(VoiceQuality.ULTRA.steps + 1)
 
     fun generated(audio: SynthesizedAudio, elapsedMs: Long, steps: Int) {
         if (audio.cacheHit) {
@@ -521,7 +529,7 @@ private class PlaybackMetrics(private val startedAt: Long) {
         android.util.Log.i("TuturiumSupertonic",
             "mobile_graph_selected=$accelerated speed=$speed startup_ms=$startupMs cold_clip_ms=$coldMs " +
                 "warm_synth_ms=$synthMs warm_source_ms=$audioMs cached_clips=$cached " +
-                "steps_5=${stepCount[5]} steps_6=${stepCount[6]} steps_8=${stepCount[8]} " +
+                stepCount.indices.filter { stepCount[it] > 0 }.joinToString(" ", postfix = " ") { "steps_$it=${stepCount[it]}" } +
                 "stalls_over_200ms=$interruptions stall_ms=$stallMs thermal_peak=$peakThermal")
     }
 }
