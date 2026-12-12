@@ -11,7 +11,7 @@ import java.nio.ByteOrder
 internal object OfflineSynth {
     private val dispatcher = Dispatchers.IO.limitedParallelism(1)
     private var sherpa: OfflineTts? = null
-    private var neural: SupertonicOrt? = null
+    private var neural: NeuralVoiceClient? = null
 
     private fun closeNeural() {
         neural?.close()
@@ -38,10 +38,7 @@ internal object OfflineSynth {
             val engine = neural ?: run {
                 sherpa?.release()
                 sherpa = null
-                val dir = OfflineModelStore.directory(context, OfflineCatalog.model(voice.model))
-                SupertonicOrt(dir, vectorOverride ?: File(dir, "vector_estimator.int8.onnx"),
-                    File(context.cacheDir, "supertonic-profile"),
-                    synthesisThreadCount(Runtime.getRuntime().availableProcessors()), true).also { neural = it }
+                NeuralVoiceClient(context.applicationContext, vectorOverride != null).also { neural = it }
             }
             val samples = engine.generate(raw, voice.speaker, steps)
             if (first) prefs.edit().remove("testing").apply()
