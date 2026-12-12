@@ -1,5 +1,11 @@
 package id.tuturium.app
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.draw.scale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -351,12 +357,18 @@ fun ModernNavigation(tab: String, onHome: () -> Unit, onLibrary: () -> Unit, onA
 @Composable
 private fun NavTab(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, selected: Boolean,
     modifier: Modifier = Modifier, action: () -> Unit) {
-    Column(modifier.clickable(onClick = action).padding(vertical = 5.dp),
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) .92f else 1f, label = "Tekanan navigasi")
+    val highlight by animateColorAsState(if (selected) Color(0xFF2D2D4D) else Color.Transparent,
+        label = "Tab aktif")
+    Column(modifier.clip(RoundedCornerShape(24.dp)).selectable(selected, interactionSource = interaction,
+        indication = ripple(), role = Role.Tab, onClick = action).scale(scale).padding(vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Box(Modifier.width(62.dp).height(38.dp)
             .clip(RoundedCornerShape(24.dp))
-            .background(if (selected) Color(0xFF2D2D4D) else Color.Transparent),
+            .background(highlight),
             contentAlignment = Alignment.Center) {
             Icon(icon, null, tint = Color.White, modifier = Modifier.size(24.dp))
         }
@@ -367,7 +379,7 @@ private fun NavTab(title: String, icon: androidx.compose.ui.graphics.vector.Imag
 @Composable
 fun ModernProfile(onBack: () -> Unit, onAccount: () -> Unit, onStats: () -> Unit,
     onSettings: () -> Unit, onVoices: () -> Unit, onStorage: () -> Unit,
-    onTrash: () -> Unit, onUpdate: () -> Unit, onAbout: () -> Unit) {
+    onTrash: () -> Unit, updateLabel: String?, onUpdate: () -> Unit, onAbout: () -> Unit) {
     val cloud by TuturiumCloud.state.collectAsStateWithLifecycle()
     LazyColumn(Modifier.fillMaxSize().background(Color.Black),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
@@ -416,7 +428,7 @@ fun ModernProfile(onBack: () -> Unit, onAccount: () -> Unit, onStats: () -> Unit
         item {
             Surface(shape = RoundedCornerShape(22.dp), color = Tile, modifier = Modifier.fillMaxWidth()) {
                 Column {
-                    ProfileEntry(Icons.Rounded.SystemUpdate, "Pembaruan aplikasi", onUpdate, "Tuturium ${BuildConfig.VERSION_NAME}")
+                    ProfileEntry(Icons.Rounded.SystemUpdate, "Periksa pembaruan", onUpdate, updateLabel ?: "Tuturium ${BuildConfig.VERSION_NAME}")
                     ProfileEntry(Icons.Rounded.Info, "Tentang Tuturium", onAbout, "Pembaca dokumen offline")
                 }
             }

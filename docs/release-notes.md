@@ -1,3 +1,15 @@
+## Tuturium 1.3.54
+
+- PDF bisa dibuka saat analisis tata letak masih berjalan. Perpustakaan menghitung estimasi durasi dari teks yang tersedia.
+- Ketuk Periksa pembaruan di profil. Jika tersedia, versi baru dan tombol unduh muncul dalam dialog.
+- Perpindahan layar dan respons sentuhan tab lebih halus.
+- Pencadangan Drive menghitung SHA-256 sambil menyalin berkas dan memeriksa indeks sebelum mengunggahnya.
+- Pemutar menghindari penghitungan ulang sorotan pada kata yang sama.
+
+## Tuturium 1.3.53
+
+- Pencadangan Google Drive bertahap dengan jadwal dan pilihan jaringan.
+
 ## Tuturium 1.3.52
 
 - Sampul dokumen yang lama maupun baru ikut cadangan pribadi Google Drive dan dipulihkan ketika akun yang sama dihubungkan lagi.

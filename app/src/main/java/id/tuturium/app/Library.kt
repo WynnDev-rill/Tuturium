@@ -175,14 +175,17 @@ class Library private constructor(context: Context) :
         return ReadingDocument(sections)
     }
 
-    internal suspend fun narrationDocument(id: String, detectLayout: Boolean): ReadingDocument {
+    internal suspend fun narrationDocument(id: String, detectLayout: Boolean, cachedOnly: Boolean = false): ReadingDocument {
         val document = document(id)
         val source = originalPdf(id) ?: return document
         document.hasPdfTextGeometry = true
         val margins = PdfMarginStore.read(appContext, id)
         if (detectLayout || !margins.empty) {
-            document.narrationLayout = PdfNarrationStore.load(appContext, source, documentModifiedAt(id),
-                document, margins, detectLayout)
+            val revision = documentModifiedAt(id)
+            val plan = if (cachedOnly) PdfNarrationStore.cached(appContext, source, revision, document, margins, detectLayout)
+                else PdfNarrationStore.load(appContext, source, revision, document, margins, detectLayout)
+            document.layoutPending = plan == null
+            if (plan != null) document.narrationLayout = plan
         }
         return document
     }

@@ -9,6 +9,7 @@ data class Pass(val text: String, val section: Int, val paragraph: Int, val offs
 data class ReadingDocument(val sections: List<Section>) {
     // Attached only to a document snapshot prepared for narration.
     internal var narrationLayout: PdfNarrationPlan = PdfNarrationPlan.EMPTY
+    internal var layoutPending = false
     internal var hasPdfTextGeometry = false
     internal val readerLayout by lazy { buildReaderLayout(this) }
     internal val paragraphs = sections.map { it.text.split(Regex("\\n+")).filter(String::isNotBlank) }

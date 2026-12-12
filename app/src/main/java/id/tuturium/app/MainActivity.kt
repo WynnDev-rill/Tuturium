@@ -255,8 +255,10 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
         withContext(timelineDispatcher) {
             try {
                 val key = Triple(book.id, library.documentModifiedAt(book.id), options)
-                timelines.get(key) ?: ReadingTimeline(document ?: library.narrationDocument(book.id, options.skipEnabled), options)
-                    .also { timelines.put(key, it) }
+                timelines.get(key) ?: run {
+                    val snapshot = document ?: library.narrationDocument(book.id, options.skipEnabled, cachedOnly = true)
+                    ReadingTimeline(snapshot, options).also { if (!snapshot.layoutPending) timelines.put(key, it) }
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -265,8 +267,10 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
             }
         }
     private val prefs = app.getSharedPreferences("settings", 0)
+    private var openingId: String? = null
     private var openJob: Job? = null
     private var importJob: Job? = null
+    private var manualUpdateRequested = false
     private var nextAutomaticUpdateCheck = 0L
     private var waitingForInstallerPermission = false
     private var voiceProbe: TextToSpeech? = null
@@ -460,12 +464,18 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
             safe("Pustaka tidak dapat diperbarui") {
                 val backfill = !wordCountsChecked
                 val (active, deleted) = withContext(Dispatchers.IO) {
-                    if (backfill) library.fillMissingWordCounts()
                     library.books() to library.trashed()
                 }
-                wordCountsChecked = true
                 books = active
                 deletedBooks = deleted
+                if (backfill) {
+                    if ((active + deleted).any { it.words == 0 }) {
+                        withContext(Dispatchers.IO) { library.fillMissingWordCounts() }
+                        books = withContext(Dispatchers.IO) { library.books() }
+                        deletedBooks = withContext(Dispatchers.IO) { library.trashed() }
+                    }
+                    wordCountsChecked = true
+                }
             }
         }
     }
@@ -473,12 +483,14 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
     fun open(id: String, onOpened: () -> Unit = {}) {
         if (savingBookId != null) return
         if (reader?.id == id && content != null) return
+        if (openingId == id && openJob?.isActive == true) return
         openJob?.cancel()
+        openingId = id
         openJob = viewModelScope.launch {
             safe("Dokumen tidak dapat dibuka") {
                 val (book, document, marks) = withContext(Dispatchers.IO) {
                     val book = library.book(id) ?: error("Dokumen sudah dihapus.")
-                    val document = library.narrationDocument(id, listeningOptions.skipEnabled)
+                    val document = library.narrationDocument(id, listeningOptions.skipEnabled, cachedOnly = true)
                     withContext(Dispatchers.Default) { document.readerLayout }
                     Triple(book, document, library.bookmarks(id))
                 }
@@ -488,6 +500,7 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
                 content = document
                 readerPace = newReaderPace()
                 reader = book
+                if (document.layoutPending) refreshPdfNarration(book, reloadPlayback = false)
                 onOpened()
             }
         }
@@ -979,7 +992,7 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
         refreshPdfNarration(book)
     }
 
-    private fun refreshPdfNarration(book: Book) {
+    private fun refreshPdfNarration(book: Book, reloadPlayback: Boolean = true) {
         narrationLayoutJob?.cancel()
         val detect = listeningOptions.skipEnabled
         narrationLayoutJob = viewModelScope.launch {
@@ -991,7 +1004,7 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
                     timelines.evictAll()
                     pdfLayoutRevision++
                 }
-                if (ReadingService.state.value.bookId == book.id)
+                if (reloadPlayback && ReadingService.state.value.bookId == book.id)
                     ReadingService.command(app, ReadingService.RELOAD_LAYOUT, book.id)
             }
         }
@@ -1059,6 +1072,7 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun checkUpdate(automatic: Boolean = false) {
+        if (!automatic && updateProgress == null) manualUpdateRequested = true
         if (checking || updateProgress != null ||
             (automatic && android.os.SystemClock.elapsedRealtime() < nextAutomaticUpdateCheck)) return
         checking = true
@@ -1071,14 +1085,15 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
                 release = latest
                 nextAutomaticUpdateCheck = android.os.SystemClock.elapsedRealtime() + 60 * 60_000L
                 updateStatus = if (latest == null) "Versi terbaru sudah terpasang." else "Pembaruan tersedia."
-                if (latest != null && (!automatic || changed)) showUpdate = true
+                if (latest != null && (manualUpdateRequested || changed)) showUpdate = true
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 nextAutomaticUpdateCheck = android.os.SystemClock.elapsedRealtime() + 60_000L
-                if (!automatic) updateStatus = (error as? UpdateCheckException)?.message
+                if (manualUpdateRequested) updateStatus = (error as? UpdateCheckException)?.message
                     ?: "Pemeriksaan gagal. Periksa koneksi dan coba lagi."
             } finally {
+                manualUpdateRequested = false
                 checking = false
             }
         }

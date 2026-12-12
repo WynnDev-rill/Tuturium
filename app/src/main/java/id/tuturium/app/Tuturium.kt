@@ -9,7 +9,7 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -120,6 +120,7 @@ fun Tuturium(model: TuturiumModel) {
     val link: () -> Unit = { showLinkDialog = true }
 
     LaunchedEffect(Unit) {
+        if (tab == "updates") tab = "profile"
         if (tab == "books" || tab.startsWith("book_sources")) tab = "home"
         model.refresh()
     }
@@ -137,7 +138,7 @@ fun Tuturium(model: TuturiumModel) {
             showAddSheet -> showAddSheet = false
             model.showUpdate -> model.showUpdate = false
             model.reader != null -> model.closeReader()
-            tab in listOf("account", "stats", "settings", "voices", "storage", "trash", "updates", "about") -> tab = "profile"
+            tab in listOf("account", "stats", "settings", "voices", "storage", "trash", "about") -> tab = "profile"
             else -> tab = "home"
         }
     }
@@ -159,7 +160,7 @@ fun Tuturium(model: TuturiumModel) {
             containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
-                if (model.reader == null && !model.showUpdate && tab in listOf("home", "library")) {
+                if (model.reader == null && tab in listOf("home", "library")) {
                     Column {
                         ModernNavigation(tab,
                             onHome = { tab = "home"; libraryFolder = null; model.importTargetFolder = null; model.refresh() },
@@ -170,14 +171,21 @@ fun Tuturium(model: TuturiumModel) {
             }
         ) { padding ->
             val screen = when {
-                model.showUpdate && model.release != null -> "update"
                 model.reader != null -> "reader"
                 else -> tab
             }
-            Crossfade(screen, modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
-                animationSpec = tween(170), label = "Layar Tuturium") { target ->
+            AnimatedContent(screen, modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
+                transitionSpec = {
+                    fun depth(page: String) = when (page) {
+                        "home" -> 0
+                        "library", "profile" -> 1
+                        else -> 2
+                    }
+                    val direction = if (depth(targetState) > depth(initialState)) 1 else -1
+                    (slideInHorizontally(tween(270)) { direction * it / 6 } + fadeIn(tween(240)))
+                        .togetherWith(slideOutHorizontally(tween(190)) { -direction * it / 7 } + fadeOut(tween(170)))
+                }, label = "Layar Tuturium") { target ->
                 when (target) {
-                    "update" -> model.release?.let { UpdateScreen(model, it) }
                     "reader" -> {
                         val book = model.reader
                         val document = model.content
@@ -225,7 +233,8 @@ fun Tuturium(model: TuturiumModel) {
                         onVoices = { tab = "voices" },
                         onStorage = { model.refresh(); tab = "storage" },
                         onTrash = { model.refresh(); tab = "trash" },
-                        onUpdate = { tab = "updates" }, onAbout = { tab = "about" })
+                        updateLabel = if (model.checking) "Memeriksa…" else model.updateStatus,
+                        onUpdate = { if (model.release != null) model.showUpdate = true else model.checkUpdate() }, onAbout = { tab = "about" })
                     "account" -> TuturiumAccountScreen(
                         onBack = { tab = "profile" },
                         onSignIn = { (context as? MainActivity)?.startGoogleSignIn() },
@@ -236,11 +245,11 @@ fun Tuturium(model: TuturiumModel) {
                     "voices" -> VoiceLibraryV2(model) { tab = "profile" }
                     "storage" -> StorageV2(model, { tab = "profile" })
                     "trash" -> ModernTrash(model, { tab = "profile" })
-                    "updates" -> ModernUpdateMenu(model, { tab = "profile" })
                     "about" -> TuturiumAbout { tab = "profile" }
                 }
             }
         }
+        if (model.showUpdate) model.release?.let { UpdateDialog(model, it) }
         if (showAddSheet) {
             TuturiumSheet(onDismissRequest = { showAddSheet = false },
                 containerColor = MaterialTheme.colorScheme.surface) {
@@ -311,42 +320,6 @@ fun Tuturium(model: TuturiumModel) {
                     Text(progress)
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 } }, confirmButton = { TextButton(onClick = model::cancelImport) { Text("Batalkan") } })
-        }
-    }
-}
-
-@Composable
-private fun ModernUpdateMenu(model: TuturiumModel, onBack: () -> Unit) {
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        ModernDetailHeader("Pembaruan aplikasi", onBack)
-        val release = model.release
-        Card(Modifier.fillMaxWidth().padding(16.dp), colors = CardDefaults.cardColors(
-            containerColor = if (release == null) MaterialTheme.colorScheme.surface
-                else MaterialTheme.colorScheme.primaryContainer)) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Image(painterResource(R.drawable.brand), null, Modifier.size(50.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Column {
-                        Text("Tuturium", style = MaterialTheme.typography.titleLarge)
-                        Text("Versi ${BuildConfig.VERSION_NAME}")
-                    }
-                }
-                if (release != null) {
-                    Text("Pembaruan tersedia", style = MaterialTheme.typography.titleMedium)
-                    Text("Tuturium ${release.version} siap diunduh.")
-                }
-                Text(model.updateStatus ?: "Periksa versi terbaru melalui GitHub Releases.")
-                Button(onClick = { model.checkUpdate() },
-                    enabled = !model.checking && model.updateProgress == null) {
-                    Icon(Icons.Rounded.SystemUpdate, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (model.checking) "Memeriksa…" else "Periksa pembaruan")
-                }
-                if (release != null) {
-                    FilledTonalButton(onClick = { model.showUpdate = true }) { Text("Lihat dan unduh pembaruan") }
-                }
-            }
         }
     }
 }

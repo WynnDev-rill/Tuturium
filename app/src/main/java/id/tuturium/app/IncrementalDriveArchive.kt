@@ -4,6 +4,8 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.DigestOutputStream
+import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -96,6 +98,8 @@ internal class IncrementalDriveArchive(private val context: Context, private val
             val next = Index(local.manifest, assets)
             val newIndex = File(work, "new.index")
             writeIndex(newIndex, next)
+            // Never publish an index that the restore path would reject.
+            readIndex(newIndex)
             val digest = DriveAppDataClient.checksum(newIndex)
             if (remote?.md5 != digest) {
                 val latest = api.findArchive(INDEX)
@@ -129,8 +133,10 @@ internal class IncrementalDriveArchive(private val context: Context, private val
                     } else {
                         require(PATH.matches(entry.name))
                         val output = File(dir, entry.name.substringAfterLast('/'))
-                        output.outputStream().buffered().use { input.copyTo(it) }
-                        entries.add(LocalAsset(entry.name, output, DriveAppDataClient.checksum(output, "SHA-256")))
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        DigestOutputStream(output.outputStream().buffered(), digest).use { input.copyTo(it) }
+                        val hash = digest.digest().joinToString("") { "%02x".format(it) }
+                        entries.add(LocalAsset(entry.name, output, hash))
                     }
                 }
             }
