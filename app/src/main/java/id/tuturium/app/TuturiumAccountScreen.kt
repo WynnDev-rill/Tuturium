@@ -1,5 +1,12 @@
 package id.tuturium.app
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -9,6 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Email
@@ -31,6 +39,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import coil.ImageLoader
@@ -40,6 +49,7 @@ import coil.disk.DiskCache
 private val accountSurface = Color(0xFF252525)
 private val accountMuted = Color(0xFFAAAAAA)
 private val accountAccent = Color(0xFF5362F5)
+private val accountDanger = Color(0xFFFF626D)
 
 private var cachedAvatarLoader: ImageLoader? = null
 
@@ -84,6 +94,10 @@ internal fun TuturiumAccountScreen(
 ) {
     val cloud by TuturiumCloud.state.collectAsStateWithLifecycle()
     var showDrive by remember { mutableStateOf(false) }
+    if (showDrive) {
+        DriveBackupScreen(cloud, onBack = { showDrive = false }, onLink = onRetryDrive)
+        return
+    }
     val name = if (cloud.email != null) {
         cloud.displayName?.takeIf { it.isNotBlank() }
             ?: cloud.email?.substringBefore('@')
@@ -134,7 +148,7 @@ internal fun TuturiumAccountScreen(
         }
         if (cloud.email != null) {
             TextButton(onClick = onSignOut, enabled = !cloud.busy, modifier = Modifier.fillMaxWidth()) {
-                Text("Keluar akun", color = accountMuted)
+                Text("Keluar akun", color = accountDanger)
             }
         }
         if (cloud.email == null) {
@@ -145,25 +159,116 @@ internal fun TuturiumAccountScreen(
                 style = MaterialTheme.typography.bodySmall)
         }
     }
-    if (showDrive) TuturiumDialog(onDismissRequest = { showDrive = false },
-        title = { Text("Penyimpanan Google Drive") },
+}
+
+@Composable
+private fun DriveBackupScreen(cloud: TuturiumCloudState, onBack: () -> Unit, onLink: () -> Unit) {
+    val context = LocalContext.current.applicationContext
+    var pickFrequency by remember { mutableStateOf(false) }
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    fun offerNotifications() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    BackHandler(onBack = onBack)
+    fun changePolicy(frequency: BackupFrequency = cloud.backupFrequency, cellular: Boolean = cloud.backupCellular) {
+        TuturiumCloud.setBackupPolicy(context, BackupPolicy(frequency, cellular))
+    }
+    val date = remember(cloud.lastSynced) {
+        if (cloud.lastSynced <= 0) "Belum ada"
+        else java.text.SimpleDateFormat("d MMMM HH.mm", java.util.Locale.forLanguageTag("id-ID"))
+            .format(java.util.Date(cloud.lastSynced))
+    }
+    val size = if (cloud.backupBytes > 0) android.text.format.Formatter.formatShortFileSize(context, cloud.backupBytes)
+        else "Belum tersedia"
+    Column(Modifier.fillMaxSize().background(Color.Black).verticalScroll(rememberScrollState())
+        .padding(horizontal = 20.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 22.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Kembali")
+            }
+            Text("Cadangan Google Drive", color = Color.White, style = MaterialTheme.typography.titleLarge)
+        }
+        Surface(Modifier.fillMaxWidth(), color = accountSurface, shape = RoundedCornerShape(22.dp)) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Cadangan terakhir: $date", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                Text("Ukuran: $size", color = accountMuted, style = MaterialTheme.typography.bodyMedium)
+                if (cloud.busy) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (cloud.transferBytes > 0) {
+                            LinearProgressIndicator(
+                                progress = { (cloud.sentBytes.toDouble() / cloud.transferBytes).toFloat().coerceIn(0f, 1f) },
+                                modifier = Modifier.weight(1f), color = accountAccent)
+                        } else LinearProgressIndicator(modifier = Modifier.weight(1f), color = accountAccent)
+                        if (cloud.manualBackupActive) {
+                            IconButton(onClick = { TuturiumCloud.cancelManualBackup() }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Batalkan cadangan", tint = accountMuted)
+                            }
+                        }
+                    }
+                    val status = if (cloud.transferBytes > 0 && !cloud.message.startsWith("Membatalkan")) {
+                        val sent = android.text.format.Formatter.formatShortFileSize(context, cloud.sentBytes)
+                        val total = android.text.format.Formatter.formatShortFileSize(context, cloud.transferBytes)
+                        val pct = cloud.sentBytes * 100 / cloud.transferBytes
+                        "Mengunggah: $sent dari $total ($pct%)"
+                    } else cloud.message
+                    Text(status, color = accountMuted, style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text(cloud.message, color = if (cloud.failed) accountDanger else accountMuted,
+                        style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(4.dp))
+                    Button(onClick = { TuturiumCloud.requestBackup(context) }, enabled = cloud.email != null,
+                        colors = ButtonDefaults.buttonColors(containerColor = accountAccent)) { Text("Cadangkan") }
+                }
+                if (cloud.failed && cloud.email != null) {
+                    TextButton(onClick = onLink, enabled = !cloud.busy) { Text("Coba lagi") }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Surface(Modifier.fillMaxWidth(), color = accountSurface, shape = RoundedCornerShape(22.dp)) {
+            Column {
+                AccountDetailRow("Pencadangan otomatis", cloud.backupFrequency.label,
+                    Modifier.clickable { pickFrequency = true })
+                HorizontalDivider(color = Color.White.copy(alpha = 0.09f))
+                Row(Modifier.fillMaxWidth().heightIn(min = 69.dp).padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("Cadangkan dengan data seluler", Modifier.weight(1f).padding(end = 12.dp),
+                        color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = cloud.backupCellular, onCheckedChange = { changePolicy(cellular = it) },
+                        modifier = Modifier.semantics { contentDescription = "Cadangkan dengan data seluler" })
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("Hanya perubahan yang dikirim. Jika data seluler nonaktif, cadangan menunggu Wi-Fi tanpa kuota.",
+            color = accountMuted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(10.dp))
+        Spacer(Modifier.height(20.dp))
+    }
+    if (pickFrequency) TuturiumDialog(
+        onDismissRequest = { pickFrequency = false },
+        title = { Text("Pencadangan otomatis") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(cloud.driveStatus, style = MaterialTheme.typography.titleMedium)
-                Text(cloud.message)
-                if (cloud.lastSynced > 0) {
-                    val date = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(cloud.lastSynced))
-                    Text("Sinkronisasi terakhir: $date", style = MaterialTheme.typography.bodySmall)
+            Column {
+                BackupFrequency.entries.forEach { option ->
+                    val selected = option == cloud.backupFrequency
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected,
+                        onClick = {
+                            changePolicy(frequency = option)
+                            pickFrequency = false
+                            if (option != BackupFrequency.MANUAL) offerNotifications()
+                        }, role = Role.RadioButton),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected, onClick = null)
+                        Spacer(Modifier.width(12.dp))
+                        Text(option.label)
+                    }
                 }
             }
         },
-        confirmButton = {
-            TextButton(onClick = { showDrive = false }) { Text("Tutup") }
-        },
-        dismissButton = if (cloud.email != null && cloud.failed && !cloud.busy) {
-            { TextButton(onClick = onRetryDrive) { Text("Coba lagi") } }
-        } else null)
-
+        confirmButton = { TextButton(onClick = { pickFrequency = false }) { Text("Tutup") } })
 }
 
 @Composable

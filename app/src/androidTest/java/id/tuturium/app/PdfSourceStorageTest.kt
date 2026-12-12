@@ -29,6 +29,13 @@ class PdfSourceStorageTest {
             ReadingDocument(listOf(Section("Halaman 1", "Judul Bab Asli."))))
         try {
             library.saveOriginalPdf(book.id, source)
+            val preview = kotlinx.coroutines.runBlocking {
+                library.narrationDocument(book.id, detectLayout = true, cachedOnly = true)
+            }
+            assertTrue(preview.layoutPending)
+            assertTrue(preview.hasPdfTextGeometry)
+            assertEquals("Judul Bab Asli.", preview.passes.single().text)
+            assertEquals(0, preview.readerLayout.firstPassByPdfPage[0])
             val persisted = requireNotNull(library.originalPdf(book.id))
             assertTrue(persisted.isFile)
             val fd = android.os.ParcelFileDescriptor.open(persisted,

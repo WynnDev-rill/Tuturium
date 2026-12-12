@@ -926,7 +926,6 @@ class ReadingService : Service() {
                             if (now - translationCheckpointAt >= 1_000L) {
                                 translationCheckpointAt = now
                                 translator.checkpoint(cursor, current.index, translationOffset)
-                                prefetchTranslation()
                             }
                             return@post
                         }

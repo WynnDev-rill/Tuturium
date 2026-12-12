@@ -214,8 +214,9 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
     }
     var retryTranslation by remember(translationRequest) { mutableIntStateOf(0) }
     var requestedRetry by remember(translationRequest) { mutableIntStateOf(0) }
-    LaunchedEffect(visible, paging, translationRequest, translationModel.digest, translationRevision,
+    LaunchedEffect(visible, paging, translationRequest, translationModel.digest, translationRevision, document.layoutPending,
         retryTranslation, audioOwnsPage) {
+        if (document.layoutPending) return@LaunchedEffect
         val pages = paging ?: return@LaunchedEffect
         if (!visible || !translationEnabled) return@LaunchedEffect
         translationMessage = null
@@ -251,7 +252,7 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
     LaunchedEffect(visible, book.id, offlineVoice?.id, current, isPlaying, isLoading, model.listeningOptions,
         model.pdfLayoutRevision,
         model.settings.speed) {
-        val voice = offlineVoice?.takeIf { visible } ?: return@LaunchedEffect
+        val voice = offlineVoice?.takeIf { visible && !document.layoutPending } ?: return@LaunchedEffect
         delay(250)
         if (isPlaying || isLoading || ReadingService.state.value.playing || ReadingService.state.value.loading)
             return@LaunchedEffect

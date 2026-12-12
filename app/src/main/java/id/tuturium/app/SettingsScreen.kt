@@ -1,7 +1,8 @@
 package id.tuturium.app
 
 import android.content.Intent
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -14,7 +15,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 
@@ -128,76 +128,32 @@ fun VoiceSlider(label: String, valueLabel: String, value: Float, range: ClosedFl
 }
 
 @Composable
-fun UpdateScreen(model: TuturiumModel, release: Release) {
+fun UpdateDialog(model: TuturiumModel, release: Release) {
     val context = LocalContext.current
     val progress = model.updateProgress
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ model.showUpdate = false }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali") }
-            Text("Pembaruan Tuturium", style = MaterialTheme.typography.titleMedium)
-        }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(22.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                    shape = RoundedCornerShape(27.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(21.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Image(painterResource(R.drawable.brand), null, Modifier.size(62.dp))
-                        Text("Pembaruan tersedia", style = MaterialTheme.typography.titleMedium)
-                        Text(release.version, style = MaterialTheme.typography.displayMedium)
-                        Text(listOf(release.date.takeIf(String::isNotBlank),
-                            String.format(Locale.forLanguageTag("id"), "%.1f MB", release.size / 1_000_000.0))
-                            .filterNotNull().joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            VersionBlock("Terpasang", BuildConfig.VERSION_NAME, Modifier.weight(1f))
-                            VersionBlock("Pembaruan", release.version, Modifier.weight(1f))
-                        }
-                    }
+    TuturiumDialog(
+        onDismissRequest = { model.showUpdate = false },
+        title = { Text("Tuturium ${release.version}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(String.format(Locale.forLanguageTag("id"), "Versi terpasang %s · %.1f MB",
+                    BuildConfig.VERSION_NAME, release.size / 1_000_000.0))
+                if (release.notes.isNotBlank()) {
+                    Text(release.notes.lineSequence().joinToString("\n") { line ->
+                        line.trimStart('#', ' ').replaceFirst(Regex("^- "), "• ")
+                    }, Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()))
                 }
-            }
-            if (release.notes.isNotBlank()) item {
-                SettingCard("Perubahan utama", {
-                    release.notes.lineSequence().map { it.trim() }.filter { it.isNotBlank() }
-                        .forEach { line ->
-                            val text = line.removePrefix("- ").trimStart('#', ' ')
-                            Text(if (line.startsWith("- ")) "• $text" else text,
-                                style = MaterialTheme.typography.bodyMedium)
-                        }
-                })
-            }
-            item {
-                SettingCard("Pembaruan terlindungi", {
-                    Text("Tuturium memeriksa checksum, versi, dan sertifikat APK sebelum membuka pemasang Android.")
-                    model.updateStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                })
-            }
-        }
-        Surface(tonalElevation = 2.dp) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 13.dp),
-                horizontalAlignment = Alignment.CenterHorizontally) {
                 if (progress != null) {
                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                    Text("${(progress * 100).toInt()}%")
-                }
-                Button(onClick = { model.downloadUpdate(context) }, enabled = progress == null,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
-                    Icon(Icons.Rounded.SystemUpdate, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (model.verifiedApk == null) "Unduh pembaruan" else "Pasang pembaruan")
-                }
-                TextButton({ model.showUpdate = false }) { Text("Nanti") }
+                    Text("Mengunduh ${(progress * 100).toInt()}%")
+                } else model.updateStatus?.let { Text(it) }
             }
-        }
-    }
-}
-
-@Composable
-private fun VersionBlock(label: String, version: String, modifier: Modifier) {
-    Surface(modifier, color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(16.dp)) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(version, style = MaterialTheme.typography.titleMedium)
-        }
-    }
+        },
+        confirmButton = {
+            Button(onClick = { model.downloadUpdate(context) }, enabled = progress == null) {
+                Text(if (model.verifiedApk == null) "Unduh" else "Pasang")
+            }
+        },
+        dismissButton = { TextButton({ model.showUpdate = false }) { Text("Nanti") } }
+    )
 }

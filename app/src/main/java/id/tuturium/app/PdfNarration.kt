@@ -250,6 +250,7 @@ internal object PdfNarrationStore {
         return AtomicFile(File(root, name))
     }
 
+    @Synchronized
     private fun loadCached(file: AtomicFile, document: ReadingDocument): PdfNarrationPlan? =
         if (file.baseFile.length() !in 4L..PLAN_LIMIT) null else runCatching {
             DataInputStream(file.openRead().buffered()).use { PdfNarrationPlan.read(it, document) }
@@ -278,6 +279,12 @@ internal object PdfNarrationStore {
                 if (entry.delete()) total -= bytes
             }
         }
+    }
+
+    fun cached(context: Context, source: File, textRevision: Long, document: ReadingDocument,
+        margins: PdfMarginSettings, detect: Boolean): PdfNarrationPlan? {
+        val key = Key(source.path, source.lastModified(), textRevision, margins, detect)
+        return cache.get(key) ?: loadCached(cachedFile(context, key), document)?.also { cache.put(key, it) }
     }
 
     suspend fun load(context: Context, source: File, textRevision: Long, document: ReadingDocument,

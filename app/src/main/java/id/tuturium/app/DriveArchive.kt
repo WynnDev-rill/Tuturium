@@ -26,7 +26,8 @@ internal class DriveArchive(private val context: Context) {
         val bookmarks: List<Bookmark>,
         val pdf: File?,
         val coverRevision: Long?,
-        val coverJpeg: File?
+        val coverJpeg: File?,
+        val marksRevision: Long
     )
 
     fun export(destination: File) = synchronized(library) {
@@ -53,6 +54,7 @@ internal class DriveArchive(private val context: Context) {
                 .put("created", book.created)
                 .put("words", book.words)
                 .put("deleted", book.id in deletedIds)
+                .put("marksRevision", library.bookmarkRevision(book.id))
                 .put("marks", JSONArray().apply {
                     library.bookmarks(book.id).forEach { mark ->
                         put(JSONObject().put("position", mark.index).put("excerpt", mark.excerpt))
@@ -224,14 +226,15 @@ internal class DriveArchive(private val context: Context) {
                     require(value.getBoolean("coverRemoved") == (coverJpeg == null)) { "Sampul arsip tidak lengkap." }
                     coverJpeg?.let(BookCovers::validateArchiveImage)
                 } else require(coverJpeg == null) { "Revisi sampul arsip tidak ditemukan." }
-                RestoreBook(book, value.optBoolean("deleted"), content, bookmarks, pdf, coverRevision, coverJpeg)
+                RestoreBook(book, value.optBoolean("deleted"), content, bookmarks, pdf, coverRevision, coverJpeg,
+                    value.optLong("marksRevision", 0).coerceAtLeast(0))
             }
             val pendingPreferences = root.optJSONObject("preferences")?.let(::preparePreferences).orEmpty()
             val erased = idsToErase.toHashSet()
             val restored = books.count {
                 it.book.id !in erased &&
                     library.restoreCloudBook(it.book, it.deleted, it.content, it.bookmarks, it.pdf,
-                        it.coverRevision, it.coverJpeg)
+                        it.coverRevision, it.coverJpeg, it.marksRevision)
             }
             idsToErase.forEach(library::restoreTombstone)
             pendingPreferences.forEach { (prefs, values) ->

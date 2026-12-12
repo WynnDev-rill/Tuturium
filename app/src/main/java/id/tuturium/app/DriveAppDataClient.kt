@@ -12,17 +12,26 @@ import java.io.RandomAccessFile
 
 /** Small Drive v3 REST client. Uses only drive.appdata and never persists tokens.
  * All methods block and must run on Dispatchers.IO, not the UI thread. */
-internal class DriveAppDataClient(private val token: String) {
+internal interface DriveBackupTransport {
+    fun findArchive(name: String = DriveAppDataClient.FILE_NAME): DriveAppDataClient.RemoteFile?
+    fun download(remote: DriveAppDataClient.RemoteFile, destination: File, maxBytes: Long = DriveArchive.MAX_ARCHIVE_BYTES)
+    fun upload(source: File, existing: DriveAppDataClient.RemoteFile?, name: String = DriveAppDataClient.FILE_NAME,
+        mime: String = "application/zip", onBytes: (Long) -> Unit = {}): DriveAppDataClient.RemoteFile
+}
+
+internal class DriveAppDataClient(private val token: String, private val requireNetwork: () -> Unit = {}) :
+    DriveBackupTransport {
     init { require(token.isNotBlank()) }
 
-    data class RemoteFile(val id: String, val md5: String?)
+    data class RemoteFile(val id: String, val md5: String?, val bytes: Long = 0, val modifiedAt: Long = 0)
 
     fun accountEmail(): String? = json("$API/about?fields=user(emailAddress)")
         .optJSONObject("user")?.optString("emailAddress")?.takeIf(String::isNotBlank)
 
-    fun findArchive(): RemoteFile? {
-        val query = URLEncoder.encode("name = '$FILE_NAME' and trashed = false", "UTF-8")
-        val url = "$API/files?spaces=appDataFolder&q=$query&fields=nextPageToken,files(id,name,md5Checksum)&pageSize=100"
+    override fun findArchive(name: String): RemoteFile? {
+        require(name.matches(Regex("[a-z0-9.-]+")) )
+        val query = URLEncoder.encode("name = '$name' and trashed = false", "UTF-8")
+        val url = "$API/files?spaces=appDataFolder&q=$query&fields=nextPageToken,files(id,name,md5Checksum,size,modifiedTime)&pageSize=100"
         var page = ""
         do {
             val response = json(url + "&orderBy=modifiedTime%20desc" +
@@ -30,14 +39,15 @@ internal class DriveAppDataClient(private val token: String) {
             val files = response.optJSONArray("files")
             if (files != null && files.length() > 0) {
                 val file = files.getJSONObject(0)
-                return RemoteFile(file.getString("id"), file.optString("md5Checksum").ifBlank { null })
+                return RemoteFile(file.getString("id"), file.optString("md5Checksum").ifBlank { null }, file.optLong("size"),
+                    runCatching { java.time.Instant.parse(file.getString("modifiedTime")).toEpochMilli() }.getOrDefault(0))
             }
             page = response.optString("nextPageToken")
         } while (page.isNotBlank())
         return null
     }
 
-    fun download(remote: RemoteFile, destination: File) {
+    override fun download(remote: RemoteFile, destination: File, maxBytes: Long) {
         val conn = connection("$API/files/${remote.id}?alt=media", "GET")
         try {
             checkResponse(conn)
@@ -46,10 +56,11 @@ internal class DriveAppDataClient(private val token: String) {
                     val buffer = ByteArray(65536)
                     var bytes = 0L
                     while (true) {
+                        requireNetwork()
                         val read = input.read(buffer)
                         if (read < 0) break
                         bytes += read
-                        if (bytes > DriveArchive.MAX_ARCHIVE_BYTES) throw CloudAccessException("Arsip Drive terlalu besar.")
+                        if (bytes > maxBytes) throw CloudAccessException("Arsip Drive terlalu besar.")
                         out.write(buffer, 0, read)
                     }
                 }
@@ -61,7 +72,7 @@ internal class DriveAppDataClient(private val token: String) {
         }
     }
 
-    fun upload(source: File, existing: RemoteFile?): RemoteFile {
+    override fun upload(source: File, existing: RemoteFile?, name: String, mime: String, onBytes: (Long) -> Unit): RemoteFile {
         require(source.isFile && source.length() > 0)
         val endpoint = if (existing == null)
             "$UPLOAD/files?uploadType=resumable&fields=id,md5Checksum"
@@ -69,14 +80,14 @@ internal class DriveAppDataClient(private val token: String) {
         val init = connection(endpoint, "POST").apply {
             if (existing != null) setRequestProperty("X-HTTP-Method-Override", "PATCH")
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            setRequestProperty("X-Upload-Content-Type", "application/zip")
+            setRequestProperty("X-Upload-Content-Type", mime)
             setRequestProperty("X-Upload-Content-Length", source.length().toString())
             doOutput = true
         }
         val metadata = if (existing == null)
-            JSONObject().put("name", FILE_NAME).put("mimeType", "application/zip")
+            JSONObject().put("name", name).put("mimeType", mime)
                 .put("parents", org.json.JSONArray().put("appDataFolder"))
-        else JSONObject().put("name", FILE_NAME)
+        else JSONObject().put("name", name)
         val sessionUrl: String
         try {
             val bytes = metadata.toString().toByteArray(Charsets.UTF_8)
@@ -93,13 +104,14 @@ internal class DriveAppDataClient(private val token: String) {
         }
         val length = source.length()
         var offset = 0L
+        var reported = 0L
         var stalls = 0
         RandomAccessFile(source, "r").use { file ->
             while (offset < length) {
                 val size = minOf(CHUNK_SIZE.toLong(), length - offset).toInt()
                 val end = offset + size - 1
                 val request = connection(sessionUrl, "PUT").apply {
-                    setRequestProperty("Content-Type", "application/zip")
+                    setRequestProperty("Content-Type", mime)
                     setRequestProperty("Content-Range", "bytes $offset-$end/$length")
                     setFixedLengthStreamingMode(size)
                     doOutput = true
@@ -112,8 +124,14 @@ internal class DriveAppDataClient(private val token: String) {
                         while (remaining > 0) {
                             val n = file.read(buffer, 0, minOf(buffer.size, remaining))
                             if (n <= 0) throw IOException("Arsip lokal terpotong.")
+                            requireNetwork()
                             output.write(buffer, 0, n)
                             remaining -= n
+                            val written = offset + size - remaining
+                            if (written > reported) {
+                                reported = written
+                                onBytes(written)
+                            }
                         }
                     }
                     val status = request.responseCode
@@ -149,8 +167,9 @@ internal class DriveAppDataClient(private val token: String) {
         } finally { conn.disconnect() }
     }
 
-    private fun connection(url: String, method: String): HttpURLConnection =
-        (URL(url).openConnection() as HttpURLConnection).apply {
+    private fun connection(url: String, method: String): HttpURLConnection {
+        requireNetwork()
+        return (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 25_000
             readTimeout = 90_000
@@ -159,6 +178,8 @@ internal class DriveAppDataClient(private val token: String) {
             useCaches = false
             instanceFollowRedirects = false
         }
+
+    }
 
     private fun checkResponse(conn: HttpURLConnection) {
         val status = conn.responseCode
@@ -180,8 +201,8 @@ internal class DriveAppDataClient(private val token: String) {
         private const val UPLOAD = "https://www.googleapis.com/upload/drive/v3"
         private const val CHUNK_SIZE = 8 * 1024 * 1024
 
-        fun checksum(file: File): String {
-            val digest = MessageDigest.getInstance("MD5")
+        fun checksum(file: File, algorithm: String = "MD5"): String {
+            val digest = MessageDigest.getInstance(algorithm)
             file.inputStream().buffered().use { input ->
                 val block = ByteArray(65536)
                 while (true) {

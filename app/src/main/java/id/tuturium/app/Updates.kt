@@ -148,11 +148,12 @@ object Updates {
     private fun code(info: PackageInfo) = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
 
     private fun request(url: String): HttpsURLConnection = (URL(url).openConnection() as HttpsURLConnection).apply {
+        useCaches = false
         instanceFollowRedirects = false
         connectTimeout = 10_000
         readTimeout = 25_000
         setRequestProperty("User-Agent", "Tuturium-Android/${BuildConfig.VERSION_NAME}")
-        setRequestProperty("Accept", "application/vnd.github+json")
+        setRequestProperty("Accept", if (this.url.host == "api.github.com") "application/vnd.github+json" else "*/*")
     }
 
     private fun downloadConnection(url: String): HttpsURLConnection {

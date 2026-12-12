@@ -338,19 +338,23 @@ internal class OfflineAudio(
         progress = scope.launch {
             var lastClip: Clip? = null
             var lastRange: IntRange? = null
+            var lastCue = -1
             while (player === engine) {
                 if (!started || recovering) prepareWhenBuffered()
                 val clip = active
                 if (clip != lastClip) {
                     lastClip = clip
+                    lastCue = -1
                     lastRange = null
                 }
                 var waitMs = 40L
                 if (clip != null && engine.isPlaying && engine.currentMediaItem?.mediaId == clip.id) {
                     val position = engine.currentPosition
                     val index = clip.audio.cues.indexAt(position)
-                    val cue = clip.audio.cues.getOrNull(index)
-                    val range = cue?.range?.let(clip.pass.speech::sourceRange)
+                    val range = if (index == lastCue) lastRange else {
+                        lastCue = index
+                        clip.audio.cues.getOrNull(index)?.range?.let(clip.pass.speech::sourceRange)
+                    }
                     clip.audio.cues.getOrNull(index + 1)?.let { next ->
                         waitMs = ((next.startMs - position) / engine.playbackParameters.speed)
                             .toLong().coerceIn(12L, 40L)
