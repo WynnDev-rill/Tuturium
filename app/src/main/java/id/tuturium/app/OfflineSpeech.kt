@@ -11,6 +11,51 @@ import java.nio.ByteOrder
 internal object OfflineSynth {
     private val dispatcher = Dispatchers.IO.limitedParallelism(1)
     private var sherpa: OfflineTts? = null
+    private var neural: SupertonicOrt? = null
+
+    private fun closeNeural() {
+        neural?.close()
+        neural = null
+    }
+
+    private fun useNeural(context: Context): Boolean {
+        val prefs = VoicePerformance.prefs(context)
+        if (neural == null && prefs.getBoolean("testing", false)) {
+            prefs.edit().remove("testing").putBoolean("failed", true).apply()
+        }
+        return prefs.getBoolean("nnapi", false) && !prefs.getBoolean("failed", false)
+    }
+
+    private fun neuralAudio(context: Context, voice: OfflineVoice, raw: String, steps: Int): GeneratedAudio? {
+        val prefs = VoicePerformance.prefs(context)
+        val first = neural == null
+        if (first) {
+            VoicePerformance.status.value = "Menguji NNAPI…"
+            prefs.edit().putBoolean("testing", true).commit()
+        }
+        try {
+            if (android.os.Build.VERSION.SDK_INT < 29) error("NNAPI memerlukan Android 10")
+            val engine = neural ?: run {
+                sherpa?.release()
+                sherpa = null
+                val dir = OfflineModelStore.directory(context, OfflineCatalog.model(voice.model))
+                SupertonicOrt(dir, vectorOverride ?: File(dir, "vector_estimator.int8.onnx"),
+                    File(context.cacheDir, "supertonic-profile"),
+                    synthesisThreadCount(Runtime.getRuntime().availableProcessors()), true).also { neural = it }
+            }
+            val samples = engine.generate(raw, voice.speaker, steps)
+            if (first) prefs.edit().remove("testing").apply()
+            return GeneratedAudio(samples, 44100)
+        } catch (failure: Throwable) {
+            if (failure !is Exception && failure !is LinkageError) throw failure
+            prefs.edit().remove("testing").putBoolean("failed", true).apply()
+            VoicePerformance.status.value = "NNAPI gagal · kembali ke CPU"
+            android.util.Log.w("TuturiumVoice", "NNAPI: ${failure.javaClass.simpleName}")
+            closeNeural()
+            return null
+        }
+    }
+
     private var vectorOverride: File? = null
     private var failedOverride: File? = null
     private var retryOpusAfter = 0L
@@ -22,6 +67,7 @@ internal object OfflineSynth {
         if (vector == vectorOverride) return
         sherpa?.release()
         sherpa = null
+        closeNeural()
         vectorOverride = vector
     }
 
@@ -83,6 +129,7 @@ internal object OfflineSynth {
         releaseJob?.cancel()
         releaseJob = lifetime.launch {
             delay(45_000)
+            closeNeural()
             runCatching { sherpa?.release() }
             sherpa = null
         }
@@ -96,7 +143,7 @@ internal object OfflineSynth {
         if (OfflineModelStore.installed(context, OfflineCatalog.models.single())) {
             try {
                 selectGraph(context)
-                runCatching { load(context) }
+                if (!useNeural(context)) runCatching { load(context) }
             } finally {
                 releaseWhenIdle()
             }
@@ -112,7 +159,8 @@ internal object OfflineSynth {
             context.getSystemService(android.os.PowerManager::class.java).currentThermalStatus >=
             android.os.PowerManager.THERMAL_STATUS_MODERATE) return@withContext
         withWarmModel(context) { accelerated ->
-            val steps = SupertonicBuffer(accelerated).inferenceSteps(playbackRate, 0, filling = true, thermal = 0)
+            val adaptive = SupertonicBuffer(accelerated).inferenceSteps(playbackRate, 0, filling = true, thermal = 0)
+            val steps = VoicePerformance.quality(context).choose(adaptive, 0)
             val pipeline = NarrationPipeline(document, options)
             for (i in index until minOf(index + 2, document.passes.size)) {
                 ensureActive()
@@ -139,13 +187,19 @@ internal object OfflineSynth {
                 selectGraph(context)
                 val cache = NarrationAudioCache(File(context.cacheDir, "supertonic-audio"))
                 val model = OfflineCatalog.model(voice.model)
+                var hybrid = useNeural(context)
+                val requestedHybrid = hybrid
+                if (!hybrid) closeNeural()
                 fun key(quality: Int, accelerated: Boolean): String {
                     val graph = if (accelerated) OfflineCatalog.acceleratedVector.sha256 else model.files.single().sha256
-                    return "$graph/${voice.id}/id/$quality/gain-v2/flow-v3-word-cues/$pauseAfterMs"
+                    val prefix = if (hybrid) "nnapi-v1/" else ""
+                    return "$prefix$graph/${voice.id}/id/$quality/gain-v2/flow-v3-word-cues/$pauseAfterMs"
                 }
                 if (OfflineModelStore.installed(context, model)) {
                     val accelerated = vectorOverride != null
-                    for (candidate in listOf(8, 6, 5)) {
+                    val candidates = if (VoicePerformance.quality(context) == VoiceQuality.AUTO)
+                        listOf(8, 6, 5) else listOf(steps)
+                    for (candidate in candidates) {
                         if (candidate < steps) break
                         if (accelerated) {
                             cache.restore(text, key(candidate, true), target)?.let { return@withContext it }
@@ -153,6 +207,7 @@ internal object OfflineSynth {
                         cache.restore(text, key(candidate, false), target)?.let { return@withContext it }
                     }
                 }
+                val started = android.os.SystemClock.elapsedRealtime()
                 var rate = 0
                 var bytes = 0L
                 val cues = mutableListOf<AudioCue>()
@@ -160,14 +215,19 @@ internal object OfflineSynth {
                 java.io.RandomAccessFile(target, "rw").use { wav ->
                     wav.setLength(0)
                     wav.write(ByteArray(44))
-                    val engine = load(context)
-                    check(voice.speaker in 0 until engine.numSpeakers())
+                    fun cpu(raw: String): GeneratedAudio {
+                        val engine = load(context)
+                        check(voice.speaker in 0 until engine.numSpeakers())
+                        return engine.generateWithConfig(raw, GenerationConfig(
+                            sid = voice.speaker, speed = 1f, numSteps = steps, extra = mapOf("lang" to "id")))
+                    }
                     val ranges = synthesisRanges(text)
                     for ((index, range) in ranges.withIndex()) {
                         ensureActive()
                         val raw = text.substring(range)
-                        val pcm = engine.generateWithConfig(raw, GenerationConfig(
-                            sid = voice.speaker, speed = 1f, numSteps = steps, extra = mapOf("lang" to "id")))
+                        val delegated = if (hybrid) neuralAudio(context, voice, raw, steps) else null
+                        hybrid = delegated != null
+                        val pcm = delegated ?: cpu(raw)
                         ensureActive()
                         check(pcm.samples.isNotEmpty() && pcm.sampleRate > 0)
                         if (rate == 0) rate = pcm.sampleRate
@@ -208,6 +268,11 @@ internal object OfflineSynth {
                 }
                 SynthesizedAudio(cues, bytes * 500L / rate).also {
                     ensureActive()
+                    if (requestedHybrid != hybrid) return@also
+                    val elapsed = android.os.SystemClock.elapsedRealtime() - started
+                    VoicePerformance.record(context, hybrid, steps, it.durationMs, elapsed.coerceAtLeast(1))
+                    val backend = if (hybrid) "NNAPI + CPU" else "CPU"
+                    VoicePerformance.status.value = "Terakhir · $backend · $steps langkah"
                     if (!compressCache || it.durationMs !in 2_000L..30_000L ||
                         !saveOpus(context, cache, key(steps, vectorOverride != null), text, target, rate, it) { ensureActive() }) {
                         cache.save(text, key(steps, vectorOverride != null), target, it)

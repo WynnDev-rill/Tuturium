@@ -1,3 +1,9 @@
+## Tuturium 1.3.55
+
+- Buka Profil → Supertonic untuk memilih kualitas suara. Otomatis mengikuti cadangan audio. Empat pilihan manual memakai 5, 6, 8 atau 10 langkah, dengan batas saat perangkat panas.
+- Coba NPU menggunakan NNAPI untuk operasi yang didukung. Android dapat memilih NPU atau GPU. CPU menangani sisanya dan mengambil alih bila percobaan gagal.
+- Bandingkan kecepatan pembuatan audio baru pada jumlah langkah yang sama. Hasil cache tidak dihitung.
+
 ## Tuturium 1.3.54
 
 - PDF bisa dibuka saat analisis tata letak masih berjalan. Perpustakaan menghitung estimasi durasi dari teks yang tersedia.

@@ -430,7 +430,8 @@ internal class OfflineAudio(
                                 startMs >= warmUntil && remaining / rate < translatedReserve.refillMs()) {
                                 onTranslationLookahead(pass, (remaining / rate).toDouble(), rate)
                             }
-                            val steps = buffer.inferenceSteps(rate, remaining, !started || recovering, thermal)
+                            val adaptive = buffer.inferenceSteps(rate, remaining, !started || recovering, thermal)
+                            val steps = VoicePerformance.quality(context).choose(adaptive, thermal)
                             val compress = started && !recovering && buffer.compressionFits(rate, remaining, thermal)
                             val audio = synthesize(context, voice, pass.speech.text, file, steps, compress, pass.pauseAfterMs)
                             ensureActive()
@@ -484,7 +485,7 @@ private class PlaybackMetrics(private val startedAt: Long) {
     private var coldMs = -1L
     private var synthMs = 0L
     private var audioMs = 0L
-    private val stepCount = IntArray(9)
+    private val stepCount = IntArray(11)
 
     fun generated(audio: SynthesizedAudio, elapsedMs: Long, steps: Int) {
         if (audio.cacheHit) {

@@ -19,6 +19,32 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class OfflineVoiceRuntimeTest {
+    @Test(timeout = 600000L)
+    fun experimentalVoiceProducesAudioOrFallsBack() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("offlineVoiceSmoke") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val pack = OfflineCatalog.models.single()
+        OfflineModelStore.install(context, pack) {}
+        val prefs = VoicePerformance.prefs(context)
+        val original = prefs.getBoolean("nnapi", false)
+        val wav = File.createTempFile("voice-test", ".wav", context.cacheDir)
+        try {
+            for (enabled in listOf(false, true, false)) {
+                prefs.edit().putBoolean("nnapi", enabled).remove("failed").apply()
+                val text = if (enabled) "Hari ini kita membaca." else "Suara pembaca buku."
+                val clip = OfflineSynth.write(context, pack.voices.first(), text, wav, 10)
+                assertTrue(clip.durationMs > 100 && clip.cues.isNotEmpty())
+                assertTrue(wav.length() > 2000)
+                if (enabled) assertTrue(prefs.getBoolean("failed", false) ||
+                    prefs.getInt("true-10-count", 0) > 0)
+            }
+        } finally {
+            prefs.edit().putBoolean("nnapi", original).remove("failed").apply()
+            wav.delete()
+        }
+        Unit
+    }
+
     private fun expectedWordCues(text: String): List<IntRange> =
         Regex("""[\p{L}\p{N}\p{M}]+(?:[-'’][\p{L}\p{N}\p{M}]+)*""")
             .findAll(text).map { it.range }.toList()
