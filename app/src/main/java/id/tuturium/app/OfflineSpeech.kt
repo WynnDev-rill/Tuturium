@@ -156,8 +156,7 @@ internal object OfflineSynth {
             context.getSystemService(android.os.PowerManager::class.java).currentThermalStatus >=
             android.os.PowerManager.THERMAL_STATUS_MODERATE) return@withContext
         withWarmModel(context) { accelerated ->
-            val adaptive = SupertonicBuffer(accelerated).inferenceSteps(playbackRate, 0, filling = true, thermal = 0)
-            val steps = VoicePerformance.quality(context).choose(adaptive, 0)
+            val buffer = SupertonicBuffer(accelerated)
             val pipeline = NarrationPipeline(document, options)
             for (i in index until minOf(index + 2, document.passes.size)) {
                 ensureActive()
@@ -168,6 +167,7 @@ internal object OfflineSynth {
                 if (text.isBlank()) continue
                 val temp = File.createTempFile("prefetch-", ".wav", context.cacheDir)
                 try {
+                    val steps = buffer.playbackSteps(context, playbackRate, 0, filling = true, thermal = 0)
                     write(context, voice, text, temp, steps, pauseAfterMs = document.pauseAfter(i, options).totalMs)
                 } finally {
                     temp.delete()
@@ -195,7 +195,7 @@ internal object OfflineSynth {
                 if (OfflineModelStore.installed(context, model)) {
                     val accelerated = vectorOverride != null
                     val candidates = if (VoicePerformance.quality(context) == VoiceQuality.AUTO)
-                        listOf(8, 6, 5) else listOf(steps)
+                        listOf(22, 18, 14, 10, 8, 7) else listOf(steps)
                     for (candidate in candidates) {
                         if (candidate < steps) break
                         if (accelerated) {
