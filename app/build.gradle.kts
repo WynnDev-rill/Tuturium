@@ -75,8 +75,8 @@ android {
         resourceConfigurations += listOf("en", "id")
         minSdk = 26
         targetSdk = 35
-        versionCode = 10354
-        versionName = "1.3.54"
+        versionCode = 10355
+        versionName = "1.3.55"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Client IDs are public identifiers, not OAuth client secrets.
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID",
@@ -121,6 +121,7 @@ android {
         "org/bouncycastle/pqc/crypto/picnic/lowmc.properties",
         "org/bouncycastle/pqc/crypto/sike/*.properties"
     )
+    packaging.jniLibs.excludes += "lib/x86/libonnxruntime.so"
     packaging.jniLibs.pickFirsts += setOf("**/libc++_shared.so")
 }
 
@@ -128,6 +129,7 @@ tasks.named("preBuild") { dependsOn(fetchSnapdragon) }
 kotlin { compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 dependencies {
     implementation(files(sherpaAar).builtBy(fetchSherpa))
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("org.apache.commons:commons-compress:1.27.1")
     implementation(platform("androidx.compose:compose-bom:2025.05.01"))

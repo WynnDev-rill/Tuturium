@@ -138,7 +138,7 @@ fun Tuturium(model: TuturiumModel) {
             showAddSheet -> showAddSheet = false
             model.showUpdate -> model.showUpdate = false
             model.reader != null -> model.closeReader()
-            tab in listOf("account", "stats", "settings", "voices", "storage", "trash", "about") -> tab = "profile"
+            tab in listOf("account", "stats", "settings", "supertonic", "voices", "storage", "trash", "about") -> tab = "profile"
             else -> tab = "home"
         }
     }
@@ -230,6 +230,7 @@ fun Tuturium(model: TuturiumModel) {
                         onAccount = { tab = "account" },
                         onStats = { tab = "stats" },
                         onSettings = { tab = "settings" },
+                        onSupertonic = { tab = "supertonic" },
                         onVoices = { tab = "voices" },
                         onStorage = { model.refresh(); tab = "storage" },
                         onTrash = { model.refresh(); tab = "trash" },
@@ -242,6 +243,7 @@ fun Tuturium(model: TuturiumModel) {
                         onSignOut = { (context as? MainActivity)?.signOutGoogle() })
                     "stats" -> ModernStatistics(model, { tab = "profile" })
                     "settings" -> ListeningSettingsV2(model) { tab = "profile" }
+                    "supertonic" -> SupertonicSettings { tab = "profile" }
                     "voices" -> VoiceLibraryV2(model) { tab = "profile" }
                     "storage" -> StorageV2(model, { tab = "profile" })
                     "trash" -> ModernTrash(model, { tab = "profile" })
