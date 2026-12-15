@@ -77,6 +77,11 @@ internal enum class PdfContentKind { MARGIN, HEADER, FOOTER, FOOTNOTE, TABLE, DE
 internal data class PdfContentSpan(val range: IntRange, val kind: PdfContentKind)
 
 internal class PdfNarrationPlan(private val spans: Map<Int, List<PdfContentSpan>>) {
+    internal fun appendTo(target: MutableMap<Int, List<PdfContentSpan>>) {
+        // Each pass belongs to exactly one source page.
+        target.putAll(spans)
+    }
+
     fun excluded(index: Int, options: ListeningOptions): List<IntRange> {
         val ranges = spans[index].orEmpty().asSequence().filter { span ->
             span.kind == PdfContentKind.MARGIN || options.skipEnabled && when (span.kind) {
@@ -245,7 +250,7 @@ internal object PdfNarrationStore {
 
     private fun cachedFile(context: Context, key: Key): AtomicFile {
         val root = File(context.cacheDir, "pdf-narration").apply { mkdirs() }
-        val name = MessageDigest.getInstance("SHA-256").digest("layout-v1:$key".toByteArray())
+        val name = MessageDigest.getInstance("SHA-256").digest("layout-v2:$key".toByteArray())
             .joinToString("") { "%02x".format(it.toInt() and 255) }
         return AtomicFile(File(root, name))
     }
@@ -310,10 +315,23 @@ internal object PdfNarrationStore {
         val job = coroutineContext
         val pagePasses = document.passes.withIndex().groupBy { document.pdfPageForPass(it.index) }
         val pages = mutableMapOf<Int, List<PdfWordHit>>()
+        val matched = hashSetOf<Int>()
+        val merged = mutableMapOf<Int, List<PdfContentSpan>>()
+        var wordCount = 0
+        fun flush() {
+            if (pages.isEmpty()) return
+            job.ensureActive()
+            buildPdfNarrationPlan(document, pages, margins, detect).appendTo(merged)
+            pages.clear()
+            wordCount = 0
+        }
         fun put(page: Int, hits: List<PdfWordHit>) {
             // A mismatched text layer cannot authorize suppressing original imported text.
             if (hits.isNotEmpty() && hits.count { it.selection != null } * 100L >= hits.size * 80L) {
+                matched.add(page)
                 pages[page] = hits
+                wordCount += hits.size
+                if (pages.size >= 64 || wordCount >= 24000) flush()
             }
         }
         try {
@@ -324,7 +342,7 @@ internal object PdfNarrationStore {
                 if (detect || margins.page(page) != PdfMargins())
                     put(page, alignPdfHits(words, pagePasses[page].orEmpty()))
             }
-            val scans = (pagePasses.keys - pages.keys).filter { page ->
+            val scans = (pagePasses.keys - matched).filter { page ->
                 detect || margins.page(page) != PdfMargins()
             }.sorted()
             if (scans.isNotEmpty()) {
@@ -342,7 +360,8 @@ internal object PdfNarrationStore {
                     }
                 } finally { renderer.close() }
             }
-            return buildPdfNarrationPlan(document, pages, margins, detect)
+            flush()
+            return if (merged.isEmpty()) PdfNarrationPlan.EMPTY else PdfNarrationPlan(merged)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {

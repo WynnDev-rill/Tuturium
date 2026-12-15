@@ -37,7 +37,7 @@ final class SupertonicOrt implements AutoCloseable {
                     new File(dir,"text_encoder.int8.onnx"), vector, new File(dir,"vocoder.int8.onnx")}) {
                 try (OrtSession.SessionOptions options = new OrtSession.SessionOptions()) {
                     options.setIntraOpNumThreads(threads);
-                    if (nnapi) {
+                    if (nnapi && model == vector) {
                         profiles.mkdirs();
                         options.enableProfiling(new File(profiles,"stage" + sessions.size()).getPath());
                         options.addNnapi(EnumSet.of(NNAPIFlags.CPU_DISABLED));
@@ -126,7 +126,8 @@ final class SupertonicOrt implements AutoCloseable {
 
     private void verifyDelegation() throws Exception {
         boolean delegated = false;
-        for (OrtSession session : sessions) {
+        {
+            OrtSession session = sessions.get(2);
             File file = new File(session.endProfiling());
             try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
                 String line;

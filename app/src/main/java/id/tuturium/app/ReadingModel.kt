@@ -6,13 +6,25 @@ import java.util.Locale
 data class Section(val title: String, val text: String)
 data class Pass(val text: String, val section: Int, val paragraph: Int, val offset: Int)
 
-data class ReadingDocument(val sections: List<Section>) {
+class ReadingDocument internal constructor(internal val textIndex: DocumentTextIndex) {
+    constructor(sections: List<Section>) : this(DocumentTextIndex(sections))
+    val sections get() = textIndex.sections
+    val passes get() = textIndex.passes
+    internal val paragraphs get() = textIndex.paragraphs
     // Attached only to a document snapshot prepared for narration.
     internal var narrationLayout: PdfNarrationPlan = PdfNarrationPlan.EMPTY
     internal var layoutPending = false
     internal var hasPdfTextGeometry = false
-    internal val readerLayout by lazy { buildReaderLayout(this) }
-    internal val paragraphs = sections.map { it.text.split(Regex("\\n+")).filter(String::isNotBlank) }
+    internal val readerLayout get() = textIndex.layout(hasPdfTextGeometry)
+}
+
+// Share immutable text and layout across reader, playback and margin snapshots.
+internal class DocumentTextIndex(val sections: List<Section>) {
+    private val plain by lazy { buildReaderLayout(ReadingDocument(this)) }
+    private val pdf by lazy { buildReaderLayout(ReadingDocument(this).apply { hasPdfTextGeometry = true }) }
+    fun layout(geometry: Boolean) = if (geometry) pdf else plain
+    private val breaks = Regex("\\n+")
+    internal val paragraphs = sections.map { it.text.split(breaks).filter(String::isNotBlank) }
     val passes: List<Pass> = paragraphs.flatMapIndexed { section, paragraphs ->
         paragraphs.flatMapIndexed { paragraph, text -> splitSpeech(text, section, paragraph) }
     }

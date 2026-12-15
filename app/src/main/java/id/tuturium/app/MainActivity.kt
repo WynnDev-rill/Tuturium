@@ -1,5 +1,7 @@
 package id.tuturium.app
 
+import kotlinx.coroutines.ensureActive
+
 import android.app.Activity
 import android.app.Application
 import android.content.Context
@@ -257,7 +259,7 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
                 val key = Triple(book.id, library.documentModifiedAt(book.id), options)
                 timelines.get(key) ?: run {
                     val snapshot = document ?: library.narrationDocument(book.id, options.skipEnabled, cachedOnly = true)
-                    ReadingTimeline(snapshot, options).also { if (!snapshot.layoutPending) timelines.put(key, it) }
+                    ReadingTimeline(snapshot, options) { ensureActive() }.also { if (!snapshot.layoutPending) timelines.put(key, it) }
                 }
             } catch (error: CancellationException) {
                 throw error

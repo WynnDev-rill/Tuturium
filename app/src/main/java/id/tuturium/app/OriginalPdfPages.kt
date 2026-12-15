@@ -73,6 +73,9 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -370,23 +373,34 @@ private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
     val result by produceState<Pair<Bitmap?, Boolean>>(null to false,
         session, index, renderWidth) {
         val rendered = withContext(Dispatchers.IO) {
-            runCatching { session.render(index, renderWidth) }.getOrNull()
+            session.renderGate.withLock {
+                ensureActive()
+                runCatching { session.render(index, renderWidth) }.getOrNull()
+            }
         }
         value = (rendered ?: value.first) to true
     }
     var layer by remember(source, index, passes, docxPreview) { mutableStateOf<List<PdfWordHit>?>(null) }
     var ocrLayer by remember(source, index, passes) { mutableStateOf<List<PdfWordHit>?>(null) }
     LaunchedEffect(source, index, passes, docxPreview) {
-        layer = withContext(Dispatchers.IO) {
+        if (docxPreview == null && passes.isEmpty()) {
+            layer = emptyList()
+            return@LaunchedEffect
+        }
+        // Avoid opening PDFBox for transient pages during a fling.
+        if (docxPreview == null) delay(160)
+        layer = session.textGate.withLock { withContext(Dispatchers.IO) {
             runCatching { docxPreview?.words(index) ?: readPdfWordHits(context, source, index, passes) }
                 .getOrDefault(emptyList())
-        }
+        } }
     }
     val bitmap = result.first
     LaunchedEffect(bitmap, layer, passes) {
         if (docxPreview == null && bitmap != null && layer != null && ocrLayer == null &&
             layer.orEmpty().none { it.selection != null } && passes.isNotEmpty()) {
-            ocrLayer = withContext(Dispatchers.Default) { runCatching { ocrPdfWordHits(bitmap, passes) }.getOrDefault(emptyList()) }
+            ocrLayer = session.textGate.withLock {
+                withContext(Dispatchers.Default) { runCatching { ocrPdfWordHits(bitmap, passes) }.getOrDefault(emptyList()) }
+            }
         }
     }
     val ratio = bitmap?.let { it.width.toFloat() / it.height } ?: session.cachedRatio(index)
@@ -545,6 +559,8 @@ private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
 internal class PdfPageSession(private val source: File) {
     private var renderer: PdfRenderer? = null
     private var closed = false
+    val renderGate = Mutex()
+    val textGate = Mutex()
     private val ratios = java.util.concurrent.ConcurrentHashMap<Int, Float>()
 
     fun cachedRatio(index: Int): Float = ratios[index] ?: 0.707f

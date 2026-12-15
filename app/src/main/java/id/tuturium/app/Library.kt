@@ -150,8 +150,15 @@ class Library private constructor(context: Context) :
 
     internal fun documentModifiedAt(id: String): Long = documentFile(id).baseFile.lastModified()
 
-    fun document(id: String): ReadingDocument {
+    private val indexLock = Any()
+    private val textIndexes = object : LinkedHashMap<Pair<String, Long>, java.lang.ref.WeakReference<DocumentTextIndex>>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, Long>, java.lang.ref.WeakReference<DocumentTextIndex>>) = size > 8
+    }
+
+    fun document(id: String): ReadingDocument = synchronized(indexLock) {
         require(UUID.fromString(id).toString() == id)
+        val key = id to documentModifiedAt(id)
+        textIndexes[key]?.get()?.let { return@synchronized ReadingDocument(it) }
         val sections = documentFile(id).openRead().use { input ->
             android.util.JsonReader(input.reader(Charsets.UTF_8).buffered()).use { reader ->
                 buildList {
@@ -172,7 +179,9 @@ class Library private constructor(context: Context) :
                 }
             }
         }
-        return ReadingDocument(sections)
+        val index = DocumentTextIndex(sections)
+        textIndexes[key] = java.lang.ref.WeakReference(index)
+        ReadingDocument(index)
     }
 
     internal suspend fun narrationDocument(id: String, detectLayout: Boolean, cachedOnly: Boolean = false): ReadingDocument {

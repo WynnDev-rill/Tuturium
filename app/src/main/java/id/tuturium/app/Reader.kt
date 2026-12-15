@@ -277,7 +277,7 @@ private fun ReaderContent(model: TuturiumModel, book: Book, document: ReadingDoc
 
     val rows = layout.rows
     LaunchedEffect(query, rows) {
-        matches = withContext(Dispatchers.Default) { findReaderMatches(rows.map { it.text }, query) }
+        matches = if (query.isBlank()) emptyList() else withContext(Dispatchers.Default) { findReaderMatches(rows.map { it.text }, query) }
         matchIndex = 0
     }
     val searchMatch = matches.getOrNull(matchIndex).takeIf { searchOpen }

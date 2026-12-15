@@ -17,9 +17,16 @@ internal fun readingPosition(model: TuturiumModel, book: Book, index: Int, offse
     if (book.count > 0 && index >= book.count && document == null) {
         return ReadingPosition(1f, 0)
     }
+    // Library cards must not parse a second enormous book just to display an estimate.
+    val estimate = if (book.words > 0 && book.count > 0) {
+        val fraction = (index.toFloat() / book.count).coerceIn(0f, 1f)
+        ReadingPosition(fraction, ((1f - fraction) * book.words).toInt(), totalWords = book.words)
+    } else null
+    if ((book.words >= 250_000 || book.count >= 25_000) &&
+        (document == null || document.layoutPending) && estimate != null) return estimate
     val initial = if (atStart && book.words > 0 && !options.skipEnabled &&
         options.sentencePauseMs == 0 && options.paragraphPauseMs == 0
-    ) ReadingPosition(0f, book.words) else null
+    ) ReadingPosition(0f, book.words) else estimate
     val layoutRevision = model.pdfLayoutRevision
     var timeline by remember(book.id, book.updated, options, document, layoutRevision) { mutableStateOf<ReadingTimeline?>(null) }
     LaunchedEffect(book.id, book.updated, options, document, layoutRevision) {

@@ -5,8 +5,11 @@ import kotlin.math.ceil
 internal const val INITIAL_MILLIS_PER_WORD = 400.0
 
 /** Document position uses source words. Time uses only the words sent to the engine. */
-internal class ReadingTimeline(document: ReadingDocument, options: ListeningOptions) {
-    private val sourceEnds = Array(document.passes.size) { index -> documentWordEnds(document.passes[index].text) }
+internal class ReadingTimeline(document: ReadingDocument, options: ListeningOptions, checkActive: () -> Unit = {}) {
+    private val sourceEnds = Array(document.passes.size) { index ->
+        if (index % 256 == 0) checkActive()
+        documentWordEnds(document.passes[index].text)
+    }
     private val spokenEnds = Array(sourceEnds.size) { IntArray(0) }
     private val sourceWords = IntArray(sourceEnds.size + 1)
     private val spokenWords = IntArray(sourceEnds.size + 1)
@@ -15,10 +18,12 @@ internal class ReadingTimeline(document: ReadingDocument, options: ListeningOpti
     init {
         val pipeline = NarrationPipeline(document, options)
         document.passes.indices.forEach { index ->
+            if (index % 64 == 0) checkActive()
             val speech = pipeline.prepare(index)
             spokenEnds[index] = documentWordEnds(speech.text).apply {
                 for (word in indices) this[word] = speech.ends[this[word] - 1] + 1
             }
+            if (spokenEnds[index].contentEquals(sourceEnds[index])) spokenEnds[index] = sourceEnds[index]
             sourceWords[index + 1] = sourceWords[index] + sourceEnds[index].size
             spokenWords[index + 1] = spokenWords[index] + spokenEnds[index].size
             extraPauses[index + 1] = extraPauses[index] +

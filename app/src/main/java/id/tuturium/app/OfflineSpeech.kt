@@ -20,6 +20,10 @@ internal object OfflineSynth {
 
     private fun useNeural(context: Context): Boolean {
         val prefs = VoicePerformance.prefs(context)
+        // A failure on the former four-session backend does not blacklist vector-only NNAPI.
+        if (!prefs.getBoolean("vectorOnly", false)) {
+            prefs.edit().putBoolean("vectorOnly", true).remove("failed").remove("testing").apply()
+        }
         if (neural == null && prefs.getBoolean("testing", false)) {
             prefs.edit().remove("testing").putBoolean("failed", true).apply()
         }
@@ -189,7 +193,7 @@ internal object OfflineSynth {
                 if (!hybrid) closeNeural()
                 fun key(quality: Int, accelerated: Boolean): String {
                     val graph = if (accelerated) OfflineCatalog.acceleratedVector.sha256 else model.files.single().sha256
-                    val prefix = if (hybrid) "nnapi-v1/" else ""
+                    val prefix = if (hybrid) "nnapi-vector-v2/" else ""
                     return "$prefix$graph/${voice.id}/id/$quality/gain-v2/flow-v3-word-cues/$pauseAfterMs"
                 }
                 if (OfflineModelStore.installed(context, model)) {
