@@ -126,20 +126,17 @@ final class SupertonicOrt implements AutoCloseable {
 
     private void verifyDelegation() throws Exception {
         boolean delegated = false;
-        {
-            OrtSession session = sessions.get(2);
-            File file = new File(session.endProfiling());
-            try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (DELEGATED.matcher(line).find()) {
-                        delegated = true;
-                        break;
-                    }
+        File file = new File(sessions.get(2).endProfiling());
+        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (DELEGATED.matcher(line).find()) {
+                    delegated = true;
+                    break;
                 }
-            } finally {
-                file.delete();
             }
+        } finally {
+            file.delete();
         }
         profiling = false;
         if (!delegated) throw new IOException("Semua operasi dijalankan CPU");

@@ -71,8 +71,8 @@ internal data class ReaderLayout(
 )
 
 internal fun buildReaderLayout(document: ReadingDocument): ReaderLayout {
+    val indexed = document.passes.withIndex().groupBy { it.value.section }
     val rows = run {
-        val indexed = document.passes.withIndex().groupBy { it.value.section }
         buildList {
             document.sections.forEachIndexed { sectionIndex, section ->
                 if (document.sections.size > 1) add(ReaderRow(section.title, "", emptyList()))
@@ -90,7 +90,7 @@ internal fun buildReaderLayout(document: ReadingDocument): ReaderLayout {
                         }
                         val end = phrases.getOrNull(last)?.value?.offset ?: text.length
                         val rowPasses = phrases.subList(first, last).map {
-                            IndexedValue(it.index, it.value.copy(offset = it.value.offset - start))
+                            if (start == 0) it else IndexedValue(it.index, it.value.copy(offset = it.value.offset - start))
                         }
                         add(ReaderRow(null, text.substring(start, end), rowPasses, last == phrases.size))
                         first = last
@@ -104,14 +104,15 @@ internal fun buildReaderLayout(document: ReadingDocument): ReaderLayout {
             rows.forEachIndexed { row, item -> item.passes.forEach { indices[it.index] = row } }
         }
     }
-    val sectionStarts = run {
-        document.passes.withIndex().distinctBy { it.value.section }
+    val sectionStarts = indexed.values.map { it.first() }
+    val pages = linkedMapOf<Int, MutableList<IndexedValue<Pass>>>()
+    if (document.hasPdfTextGeometry) {
+        for (section in indexed.values) {
+            val page = document.pdfPageForPass(section.first().index)
+            pages.getOrPut(page) { arrayListOf() }.addAll(section)
+        }
     }
-    return ReaderLayout(rows, locations, sectionStarts,
-        if (document.hasPdfTextGeometry) document.firstPassByPdfPage() else emptyMap(),
-        if (document.hasPdfTextGeometry)
-            document.passes.withIndex().groupBy { document.pdfPageForPass(it.index) }
-        else emptyMap())
+    return ReaderLayout(rows, locations, sectionStarts, pages.mapValues { it.value.first().index }, pages)
 }
 
 @Composable

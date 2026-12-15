@@ -10,7 +10,7 @@ internal class ReadingTimeline(document: ReadingDocument, options: ListeningOpti
         if (index % 256 == 0) checkActive()
         documentWordEnds(document.passes[index].text)
     }
-    private val spokenEnds = Array(sourceEnds.size) { IntArray(0) }
+    private val spokenEnds = sourceEnds.copyOf()
     private val sourceWords = IntArray(sourceEnds.size + 1)
     private val spokenWords = IntArray(sourceEnds.size + 1)
     private val extraPauses = LongArray(sourceEnds.size + 1)
@@ -20,10 +20,13 @@ internal class ReadingTimeline(document: ReadingDocument, options: ListeningOpti
         document.passes.indices.forEach { index ->
             if (index % 64 == 0) checkActive()
             val speech = pipeline.prepare(index)
-            spokenEnds[index] = documentWordEnds(speech.text).apply {
-                for (word in indices) this[word] = speech.ends[this[word] - 1] + 1
+            if (speech.text !== document.passes[index].text || options.skipEnabled ||
+                document.narrationLayout !== PdfNarrationPlan.EMPTY) {
+                spokenEnds[index] = documentWordEnds(speech.text).apply {
+                    for (word in indices) this[word] = speech.ends[this[word] - 1] + 1
+                }
+                if (spokenEnds[index].contentEquals(sourceEnds[index])) spokenEnds[index] = sourceEnds[index]
             }
-            if (spokenEnds[index].contentEquals(sourceEnds[index])) spokenEnds[index] = sourceEnds[index]
             sourceWords[index + 1] = sourceWords[index] + sourceEnds[index].size
             spokenWords[index + 1] = spokenWords[index] + spokenEnds[index].size
             extraPauses[index + 1] = extraPauses[index] +

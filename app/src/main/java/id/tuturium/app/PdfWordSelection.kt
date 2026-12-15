@@ -56,6 +56,16 @@ private class PdfWordStripper(
     first: Int, last: Int, private val pageReady: (Int, List<PdfWordHit>) -> Unit
 ) : PDFTextStripper() {
     private val words = mutableListOf<PdfWordHit>()
+    private val singlePage = first.takeIf { first == last }
+
+    override fun processPages(pages: com.tom_roush.pdfbox.pdmodel.PDPageTree) {
+        val index = singlePage ?: return super.processPages(pages)
+        // PDFBox 2.0.27 writeText resets its internal counter to 0. Direct access
+        // avoids enumerating all other pages, including their content streams.
+        startPage = 0
+        val page = pages.get(index)
+        if (page.hasContents()) processPage(page)
+    }
 
     init {
         sortByPosition = true
@@ -87,7 +97,7 @@ private class PdfWordStripper(
 
     override fun endPage(page: com.tom_roush.pdfbox.pdmodel.PDPage) {
         super.endPage(page)
-        pageReady(currentPageNo - 1, words.toList())
+        pageReady(singlePage ?: (currentPageNo - 1), words.toList())
         words.clear()
     }
 }
@@ -107,11 +117,42 @@ internal fun readPdfWords(context: Context, source: File, first: Int = 0, last: 
     }
 }
 
-internal fun readPdfWordHits(context: Context, source: File, pageIndex: Int,
-    passes: List<IndexedValue<Pass>>): List<PdfWordHit> {
-    var hits = emptyList<PdfWordHit>()
-    readPdfWords(context, source, pageIndex, pageIndex) { _, words -> hits = words }
-    return alignPdfHits(hits, passes)
+/** One file per viewer, periodically released to bound PDFBox resource caches. */
+internal class PdfTextSession(private val source: File) {
+    private var open: PDDocument? = null
+    private var reads = 0
+    private var closed = false
+    private val cache = android.util.LruCache<Int, List<PdfWordHit>>(4)
+
+    @Synchronized fun words(context: Context, page: Int, passes: List<IndexedValue<Pass>>): List<PdfWordHit> {
+        check(!closed)
+        cache.get(page)?.let { return it }
+        if (reads >= 16) {
+            open?.close()
+            open = null
+            reads = 0
+        }
+        PDFBoxResourceLoader.init(context)
+        val pdf = open ?: PDDocument.load(source, MemoryUsageSetting.setupTempFileOnly()).also { open = it }
+        reads++
+        require(pdf.currentAccessPermission.canExtractContent())
+        var hits = emptyList<PdfWordHit>()
+        val sink = object : java.io.Writer() {
+            override fun write(cbuf: CharArray, off: Int, len: Int) = Unit
+            override fun flush() = Unit
+            override fun close() = Unit
+        }
+        PdfWordStripper(page, page) { _, words -> hits = alignPdfHits(words, passes) }.writeText(pdf, sink)
+        if (hits.size <= 4000) cache.put(page, hits)
+        return hits
+    }
+
+    @Synchronized fun close() {
+        closed = true
+        cache.evictAll()
+        open?.close()
+        open = null
+    }
 }
 
 internal fun alignPdfHits(hits: List<PdfWordHit>, passes: List<IndexedValue<Pass>>): List<PdfWordHit> {

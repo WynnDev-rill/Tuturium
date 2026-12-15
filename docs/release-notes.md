@@ -1,3 +1,9 @@
+## Tuturium 1.3.58
+
+- Buku panjang memakai indeks teks bersama. Perpustakaan menampilkan estimasi awal tanpa memuat seluruh buku besar untuk menghitung durasi.
+- Pembaca PDF mengolah tata letak bertahap dan memprioritaskan halaman yang sedang dilihat ketika menggulir.
+- Supertonic mencoba NNAPI hanya pada Vector Estimator. CPU menangani tahap lain dan mengambil alih jika akselerasi gagal.
+
 ## Tuturium 1.3.57
 
 - Otomatis menyesuaikan kualitas Supertonic dari riwayat sintesis, kecepatan baca, suhu, dan cadangan audio.

@@ -23,7 +23,7 @@ class LongPdfImportTest {
             val pdf = PdfDocument()
             try {
                 val paint = Paint().apply { textSize = 16f }
-                repeat(1501) { index ->
+                repeat(6101) { index ->
                     val page = pdf.startPage(PdfDocument.PageInfo.Builder(300, 100, index + 1).create())
                     page.canvas.drawText("Halaman ${index + 1} berisi teks.", 10f, 30f, paint)
                     pdf.finishPage(page)
@@ -34,9 +34,23 @@ class LongPdfImportTest {
             val book = DocumentImporter(context).import(uri) {}
             imported = book
             val result = library.document(book.id)
-            assertEquals(1501, result.sections.size)
+            assertEquals(6101, result.sections.size)
             assertTrue(result.sections.first().text.contains("Halaman 1"))
-            assertTrue(result.sections.last().text.contains("1501"))
+            assertTrue(result.sections.last().text.contains("6101"))
+            result.hasPdfTextGeometry = true
+            val layout = result.readerLayout
+            val timeline = ReadingTimeline(result, ListeningOptions())
+            val viewer = PdfPageSession(file)
+            try {
+                assertEquals(6101, viewer.pageCount())
+                for (page in (0..17) + listOf(3050, 6100, 0)) {
+                    val pass = layout.firstPassByPdfPage.getValue(page)
+                    assertTrue(timeline.position(pass, 0).remainingWords > 0)
+                    assertTrue(viewer.render(page, 600).width > 0)
+                    val hits = viewer.text.words(context, page, layout.pdfWords.getValue(page))
+                    assertTrue("Page $page", hits.any { it.text == (page + 1).toString() && it.selection != null })
+                }
+            } finally { viewer.close() }
         } finally {
             imported?.let { library.delete(it.id); library.deletePermanently(it.id) }
             file.delete()

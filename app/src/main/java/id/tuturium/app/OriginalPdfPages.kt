@@ -390,7 +390,7 @@ private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
         // Avoid opening PDFBox for transient pages during a fling.
         if (docxPreview == null) delay(160)
         layer = session.textGate.withLock { withContext(Dispatchers.IO) {
-            runCatching { docxPreview?.words(index) ?: readPdfWordHits(context, source, index, passes) }
+            runCatching { docxPreview?.words(index) ?: session.text.words(context, index, passes) }
                 .getOrDefault(emptyList())
         } }
     }
@@ -426,7 +426,7 @@ private fun PdfPageImage(session: PdfPageSession, source: File, index: Int,
                             selectionJob = scope.launch {
                                 val hit = withContext(Dispatchers.IO) {
                                     val hits = layer ?: runCatching {
-                                        docxPreview?.words(index) ?: readPdfWordHits(context, source, index, passes)
+                                        docxPreview?.words(index) ?: session.text.words(context, index, passes)
                                     }.getOrDefault(emptyList())
                                     nearestPdfWord(hits, x, y) ?: if (docxPreview == null) runCatching {
                                         session.nativeWord(index, x, y, passes)
@@ -561,6 +561,7 @@ internal class PdfPageSession(private val source: File) {
     private var closed = false
     val renderGate = Mutex()
     val textGate = Mutex()
+    val text = PdfTextSession(source)
     private val ratios = java.util.concurrent.ConcurrentHashMap<Int, Float>()
 
     fun cachedRatio(index: Int): Float = ratios[index] ?: 0.707f
@@ -621,6 +622,7 @@ internal class PdfPageSession(private val source: File) {
         pages.evictAll()
         renderer?.close()
         renderer = null
+        text.close()
     }
 
     private fun open(): PdfRenderer {
