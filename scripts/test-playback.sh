@@ -13,13 +13,20 @@ adb shell settings put global private_dns_mode off || true
 adb shell cmd connectivity airplane-mode disable || true
 adb shell svc wifi enable || true
 
-if ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.offlineVoiceSmoke=true &&
-   ./gradlew --no-daemon connectedDebugAndroidTest \
-     -Pandroid.testInstrumentationRunnerArguments.libraVoiceSmoke=true \
-     '-Pandroid.testInstrumentationRunnerArguments.class=id.tuturium.app.OfflineVoiceRuntimeTest#libraIndonesianVoiceProducesAudioAndCache'; then
+# Test the new native loader and real Libra narration first, so unrelated UI or
+# network failures in the broad regression suite cannot skip the new engine.
+libra_status=0
+./gradlew --no-daemon connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.libraVoiceSmoke=true \
+  '-Pandroid.testInstrumentationRunnerArguments.class=id.tuturium.app.OfflineVoiceRuntimeTest#libraIndonesianVoiceProducesAudioAndCache' || libra_status=$?
+adb logcat -d -s TuturiumVoiceBenchmark:I TuturiumLibra:E AndroidRuntime:E
+regression_status=0
+./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.offlineVoiceSmoke=true || regression_status=$?
+if [[ "$libra_status" == 0 && "$regression_status" == 0 ]]; then
     adb logcat -d -s TuturiumVoiceBenchmark:I
     exit 0
 fi
+echo "Libra smoke exit: $libra_status; remaining regressions exit: $regression_status"
 
 adb logcat -d -s TextToSpeech:V AndroidRuntime:E TuturiumPlayback:E TuturiumVoice:E
 python3 - <<'PYREPORT'
