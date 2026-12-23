@@ -60,6 +60,25 @@ val fetchSnapdragon = tasks.register("fetchSnapdragonRuntime") {
     }
 }
 
+// Libra has its own pinned ggml revision. Build it in a separate configure
+// tree so the existing translation library and its Snapdragon plugins remain untouched.
+// Only the JNI runtime is packaged; model weights are installed through Pustaka Suara.
+val libraRuntimeRoot = layout.buildDirectory.dir("libra-runtime")
+val buildLibraRuntime = tasks.register<Exec>("buildLibraRuntime") {
+    inputs.file(rootProject.file("scripts/build-libra-runtime.sh"))
+    inputs.dir(file("src/main/libra-native"))
+    inputs.property("gpu", providers.environmentVariable("TUTURIUM_LIBRA_GPU").orElse("1"))
+    inputs.property("abis", providers.environmentVariable("TUTURIUM_LIBRA_ABIS").orElse("arm64-v8a x86_64"))
+    outputs.dir(libraRuntimeRoot.map { it.dir("jni") })
+    outputs.dir(libraRuntimeRoot.map { it.dir("assets/licenses") })
+    commandLine(
+        "bash", rootProject.file("scripts/build-libra-runtime.sh").absolutePath,
+        libraRuntimeRoot.get().dir("cache").asFile.absolutePath,
+        libraRuntimeRoot.get().dir("jni").asFile.absolutePath,
+        libraRuntimeRoot.get().dir("assets/licenses").asFile.absolutePath
+    )
+}
+
 android {
     namespace = "id.tuturium.app"
     compileSdk = 35
@@ -75,8 +94,8 @@ android {
         resourceConfigurations += listOf("en", "id")
         minSdk = 26
         targetSdk = 35
-        versionCode = 10358
-        versionName = "1.3.58"
+        versionCode = 10359
+        versionName = "1.3.59"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Client IDs are public identifiers, not OAuth client secrets.
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID",
@@ -84,6 +103,8 @@ android {
     }
     sourceSets["main"].jniLibs.srcDir(snapdragonRuntime.map { it.dir("jni") })
     sourceSets["main"].assets.srcDir(snapdragonRuntime.map { it.dir("assets") })
+    sourceSets["main"].jniLibs.srcDir(libraRuntimeRoot.map { it.dir("jni") })
+    sourceSets["main"].assets.srcDir(libraRuntimeRoot.map { it.dir("assets") })
     signingConfigs {
         if (keyPath.isPresent) create("production") {
             storeFile = file(keyPath.get())
@@ -121,15 +142,13 @@ android {
         "org/bouncycastle/pqc/crypto/picnic/lowmc.properties",
         "org/bouncycastle/pqc/crypto/sike/*.properties"
     )
-    packaging.jniLibs.excludes += "lib/x86/libonnxruntime.so"
     packaging.jniLibs.pickFirsts += setOf("**/libc++_shared.so")
 }
 
-tasks.named("preBuild") { dependsOn(fetchSnapdragon) }
+tasks.named("preBuild") { dependsOn(fetchSnapdragon, buildLibraRuntime) }
 kotlin { compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 dependencies {
     implementation(files(sherpaAar).builtBy(fetchSherpa))
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("org.apache.commons:commons-compress:1.27.1")
     implementation(platform("androidx.compose:compose-bom:2025.05.01"))

@@ -6,6 +6,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ContinuousReadingTest {
+    @Test fun libraBuildsLongerReserveAtThreeTimesWithoutChangingSpeedOrQuality() {
+        val buffer = SupertonicBuffer(libra = true)
+        buffer.generated(5_000, 3_000, 0, steps = 7)
+        assertFalse(buffer.ready(3f, 30_000, 20, false, 5_000))
+        assertTrue(buffer.ready(3f, 72_000, 20, false, 30_000))
+        assertFalse(buffer.recoveryReady(3f, 12_000, 20, false))
+        assertTrue(buffer.recoveryReady(3f, 60_000, 20, false))
+        assertTrue(buffer.recoveryReady(3f, 3_000, 1, true))
+        assertTrue(buffer.ready(3f, 3_000, 1, true, 5_000))
+    }
+
     @Test fun fastPlaybackKeepsMoreRealAudioAndAllowsManyShortPhrases() {
         val buffer = SupertonicBuffer()
         assertFalse(buffer.atCapacity(4f, 60_000, 12))

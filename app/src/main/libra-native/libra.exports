@@ -1,0 +1,4 @@
+{
+    global: Java_id_tuturium_app_LibraNative_*;
+    local: *;
+};

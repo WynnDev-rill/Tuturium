@@ -8,7 +8,7 @@ Unduh `Tuturium.apk` dari [GitHub Releases](https://github.com/WynnDev-rill/Tutu
 
 - Impor PDF, EPUB, DOCX atau TXT dari pemilih dokumen, atau tambahkan teks dari clipboard dan menu Berbagi.
 - Buka dokumen di Pustaka untuk membaca, memutar, mencari teks, melompat ke bagian, atau menyimpan markah.
-- Atur suara, kecepatan, nada, ukuran teks, dan tema dari Setelan. Pilih Google TTS atau unduh Supertonic 3 untuk menggunakan sepuluh suara bahasa Indonesia secara luring. Setiap suara bisa dibuka untuk pratinjau, favorit, dan pemilihan. Mode otomatis memprioritaskan suara Indonesia lokal jika tersedia. Pilihan online memerlukan internet, dan pilihan suara bergantung pada paket mesin Google TTS pada perangkat.
+- Atur suara, kecepatan, nada, ukuran teks, dan tema dari Setelan. Pilih Google TTS atau unduh Supertonic 3 dan Libra TTS secara opsional untuk suara Indonesia secara luring. Setiap suara bisa dibuka untuk pratinjau, favorit, dan pemilihan. Mode otomatis memprioritaskan suara Indonesia lokal jika tersedia. Pilihan online memerlukan internet, dan pilihan suara bergantung pada paket mesin Google TTS pada perangkat.
 - Lanjutkan audio ketika layar terkunci. Gunakan putar/jeda dan tombol lompat dari notifikasi media atau dari pembaca. Pengatur waktu tidur tersedia melalui menu pembaca.
 - Tuturium memeriksa rilis stabil di GitHub saat aplikasi dibuka dan menyediakan pemeriksaan manual di Setelan. Pengunduhan dan pemasangan dimulai dengan tindakan pengguna. Android meminta konfirmasi pemasangan.
 

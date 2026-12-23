@@ -7,7 +7,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,8 +15,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import java.util.Locale
-import kotlinx.coroutines.flow.MutableStateFlow
 
 internal enum class VoiceQuality(val title: String, val steps: Int) {
     AUTO("Otomatis", 0), LOW("Rendah", 7), MEDIUM("Standar", 10),
@@ -75,8 +72,7 @@ internal object VoicePerformance {
 
     fun cost(context: Context): Float {
         val p = prefs(context)
-        val hybrid = p.getBoolean("nnapi", false) && !p.getBoolean("failed", false)
-        return history(p, hybrid)
+        return history(p, false)
     }
 
     private fun history(p: android.content.SharedPreferences, hybrid: Boolean): Float {
@@ -92,17 +88,50 @@ internal object VoicePerformance {
         return if (audio > 0) time / audio else 0f
     }
 
-    val status = MutableStateFlow("Belum ada sintesis")
-    val revision = MutableStateFlow(0)
     fun record(context: Context, hybrid: Boolean, steps: Int, audio: Long, elapsed: Long) {
         val p = prefs(context)
-        val key = "$hybrid-$steps"
-        val cost = updatedCost(history(p, hybrid), steps, audio, elapsed)
-        p.edit().putFloat("$hybrid-cost", cost).putLong("$key-audio", p.getLong("$key-audio", 0) + audio)
-            .putLong("$key-time", p.getLong("$key-time", 0) + elapsed)
-            .putInt("$key-count", p.getInt("$key-count", 0) + 1)
-            .putInt("lastSteps", steps).apply()
-        revision.value++
+        // Retain only the CPU cost used by adaptive quality, not benchmark totals.
+        if (hybrid) return
+        val cost = updatedCost(history(p, false), steps, audio, elapsed)
+        p.edit().putFloat("false-cost", cost).apply()
+    }
+}
+
+/**
+ * User-facing Libra speaking style. NONE intentionally uses the neutral model
+ * style; AUTO delegates to the offline analysis instead of a fixed style.
+ */
+internal enum class LibraStyle(val title: String, val id: String?) {
+    AUTO("Otomatis", null),
+    NONE("Netral", "none"),
+    WARM("Hangat", "warm"),
+    CHEERFUL("Ceria", "cheerful"),
+    EXCITED("Antusias", "excited"),
+    SAD("Sedih", "sad"),
+    FRIGHTENED("Takut", "frightened"),
+    CALM("Tenang", "calm"),
+    SERIOUS("Serius", "serious"),
+    WRY("Ironis", "wry"),
+    TENDER("Lembut", "tender"),
+    WHISPERING("Berbisik", "whispering"),
+    DRAMATIC("Dramatis", "dramatic"),
+    DOCUMENTARY("Dokumenter", "documentary");
+
+    companion object {
+        fun fromSaved(value: String?): LibraStyle =
+            entries.firstOrNull { it.name == value } ?: AUTO
+    }
+}
+
+internal object LibraStylePreferences {
+    private fun prefs(context: Context) =
+        context.getSharedPreferences("libra_tts", Context.MODE_PRIVATE)
+
+    fun read(context: Context): LibraStyle =
+        LibraStyle.fromSaved(prefs(context).getString("style", null))
+
+    fun write(context: Context, style: LibraStyle) {
+        prefs(context).edit().putString("style", style.name).apply()
     }
 }
 
@@ -111,88 +140,95 @@ internal fun SupertonicSettings(onBack: () -> Unit) {
     val context = LocalContext.current
     val prefs = VoicePerformance.prefs(context)
     var quality by remember { mutableStateOf(VoicePerformance.quality(context)) }
-    var experiment by remember { mutableStateOf(prefs.getBoolean("nnapi", false)) }
-    val status by VoicePerformance.status.collectAsState()
-    val revision by VoicePerformance.revision.collectAsState()
-    val steps = remember(quality, revision) {
-        quality.steps.takeIf { it > 0 } ?: prefs.getInt("lastSteps", 7)
-    }
+    var style by remember { mutableStateOf(LibraStylePreferences.read(context)) }
+    var choosingQuality by remember { mutableStateOf(false) }
+    var choosingStyle by remember { mutableStateOf(false) }
+
     Column(Modifier.fillMaxSize()) {
-        ModernDetailHeader("Supertonic", onBack)
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            var choosing by remember { mutableStateOf(false) }
-            Card {
-                Row(Modifier.fillMaxWidth().clickable { choosing = true }.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text("Kualitas suara", Modifier.weight(1f))
-                    Text(quality.title, color = MaterialTheme.colorScheme.primary)
-                    Icon(Icons.Rounded.KeyboardArrowDown, null)
-                }
-                HorizontalDivider()
-                Row(Modifier.fillMaxWidth().toggleable(experiment, role = Role.Switch) {
-                    experiment = it
-                    prefs.edit().putBoolean("nnapi", it).remove("failed").apply()
-                }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("NPU (Neural Processing Unit)", Modifier.weight(1f))
-                    Switch(checked = experiment, onCheckedChange = null)
+        ModernDetailHeader("Pengaturan Suara", onBack)
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("Supertonic 3", style = MaterialTheme.typography.titleMedium)
+            Card(Modifier.fillMaxWidth()) {
+                VoiceSettingRow("Kualitas suara", quality.title) { choosingQuality = true }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text("Libra TTS", style = MaterialTheme.typography.titleMedium)
+            Card(Modifier.fillMaxWidth()) {
+                VoiceSettingRow("Gaya pembacaan", style.title) { choosingStyle = true }
+            }
+        }
+    }
+
+    if (choosingQuality) TuturiumDialog(
+        onDismissRequest = { choosingQuality = false },
+        title = { Text("Kualitas suara Supertonic") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                VoiceQuality.entries.forEach { option ->
+                    Row(
+                        Modifier.fillMaxWidth().selectable(quality == option, role = Role.RadioButton) {
+                            quality = option
+                            prefs.edit().putString("quality", option.name).apply()
+                            choosingQuality = false
+                        }.heightIn(min = 52.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(quality == option, null)
+                        Text(option.title, Modifier.weight(1f).padding(start = 10.dp))
+                        if (option.steps > 0) Text(
+                            "${option.steps} langkah",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
             }
-            if (choosing) TuturiumDialog(
-                onDismissRequest = { choosing = false },
-                title = { Text("Kualitas suara") },
-                text = {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        VoiceQuality.entries.forEach { option ->
-                            Row(Modifier.fillMaxWidth().selectable(quality == option, role = Role.RadioButton) {
-                                quality = option
-                                prefs.edit().putString("quality", option.name).apply()
-                                choosing = false
-                            }.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
-                                RadioButton(quality == option, null)
-                                Text(option.title, Modifier.weight(1f).padding(start = 10.dp))
-                                if (option.steps > 0) Text("${option.steps} langkah", style = MaterialTheme.typography.bodySmall)
-                            }
+        },
+        confirmButton = { TextButton({ choosingQuality = false }) { Text("Batal") } }
+    )
+
+    if (choosingStyle) TuturiumDialog(
+        onDismissRequest = { choosingStyle = false },
+        title = { Text("Gaya pembacaan Libra") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                LibraStyle.entries.forEach { option ->
+                    Row(
+                        Modifier.fillMaxWidth().selectable(style == option, role = Role.RadioButton) {
+                            style = option
+                            LibraStylePreferences.write(context, option)
+                            choosingStyle = false
+                        }.heightIn(min = 52.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(style == option, null)
+                        Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                            Text(option.title)
+                            if (option == LibraStyle.AUTO) Text(
+                                "Ikuti konteks teks",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
-                },
-                confirmButton = { TextButton({ choosing = false }) { Text("Batal") } }
-            )
-            Text("Kecepatan sintesis · $steps langkah", style = MaterialTheme.typography.titleMedium)
-            Text(if (prefs.getBoolean("failed", false)) "NNAPI gagal · kembali ke CPU" else status)
-            fun speedFor(hybrid: Boolean): Float {
-                val key = "$hybrid-$steps"
-                return prefs.getLong("$key-audio", 0).toFloat() / prefs.getLong("$key-time", 0).coerceAtLeast(1)
-            }
-            val cpu = speedFor(false)
-            val neural = speedFor(true)
-            val scale = maxOf(2.3f, cpu, neural)
-            for (hybrid in listOf(false, true)) {
-                val key = "$hybrid-$steps"
-                val count = prefs.getInt("$key-count", 0)
-                val speed = if (hybrid) neural else cpu
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(if (hybrid) "NNAPI + CPU" else "CPU")
-                    Text(if (count == 0) "Belum ada data" else String.format(Locale.forLanguageTag("id"), "%.2f× · %d klip", speed, count))
                 }
-                LinearProgressIndicator(progress = { (speed / scale).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
             }
-            if (cpu > 0 && neural > 0) {
-                val difference = ((neural / cpu - 1f) * 100).toInt()
-                Text(when {
-                    difference > 0 -> "NNAPI + CPU lebih cepat $difference%"
-                    difference < 0 -> "NNAPI + CPU lebih lambat ${-difference}%"
-                    else -> "Kecepatan hampir sama"
-                }, style = MaterialTheme.typography.titleMedium)
-            }
-            if (experiment) Text("NNAPI · NPU atau GPU", style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = {
-                val edit = prefs.edit()
-                prefs.all.keys.filter { it.startsWith("true-") || it.startsWith("false-") }.forEach { edit.remove(it) }
-                edit.remove("lastSteps").apply()
-                VoicePerformance.status.value = "Belum ada sintesis"
-                VoicePerformance.revision.value++
-            }) { Text("Atur ulang statistik") }
-        }
+        },
+        confirmButton = { TextButton({ choosingStyle = false }) { Text("Batal") } }
+    )
+}
+
+@Composable
+private fun VoiceSettingRow(title: String, value: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick)
+            .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, Modifier.weight(1f))
+        Text(value, color = MaterialTheme.colorScheme.primary)
+        Icon(Icons.Rounded.KeyboardArrowDown, null)
     }
 }

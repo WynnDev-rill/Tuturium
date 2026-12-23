@@ -26,12 +26,30 @@ internal object OfflineCatalog {
         labels: List<String>, required: List<String>) =
         OfflineModel(id, label, listOf(file(name, SHERPA, sha, size)), labels, required, true)
 
+    const val SUPER_TONIC = "supertonic3"
+    const val LIBRA = "libra"
+    val libraVoices = listOf("nina", "sofia", "aliya", "maya", "omar", "jon", "bob", "sam")
+    private val libraWeights = ModelFile(
+        "libra-tts-bf16.gguf",
+        "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/af8e30c95ed885d889cee2d4963c10204d6730bb/Libra-TTS-GGUF/libra-tts-bf16.gguf",
+        "8385c9f341f1493c8335404e7eede5a769dfdd74b572f73b73f40de317d370ca",
+        999_421_536L
+    )
+    private val libraEmotion = ModelFile(
+        "style-v1.txt",
+        "https://raw.githubusercontent.com/WynnDev-rill/Tuturium/445ac8bba7b1456d29e85e11800ba550a9a3f66f/models/libra-emotion/style-v1.txt",
+        "771baf7e05b524e908a76a0b6be7070e3924b842bb07bdf9a147c604d2c981eb",
+        153_274L
+    )
     val models = listOf(
         tar("supertonic3", "Supertonic 3 · INT8", "sherpa-onnx-supertonic-3-tts-int8-2026-05-11.tar.bz2",
             "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427", 128774318,
             (1..5).map { "Supertonic F$it" } + (1..5).map { "Supertonic M$it" },
             listOf("duration_predictor.int8.onnx", "text_encoder.int8.onnx", "vector_estimator.int8.onnx",
-                "vocoder.int8.onnx", "tts.json", "unicode_indexer.bin", "voice.bin"))
+                "vocoder.int8.onnx", "tts.json", "unicode_indexer.bin", "voice.bin")),
+        OfflineModel(LIBRA, "Libra TTS · BF16", listOf(libraWeights, libraEmotion),
+            libraVoices.map { "Libra " + it.replaceFirstChar(Char::uppercase) },
+            listOf(libraWeights.name, libraEmotion.name))
     )
     // Only the repeated denoising stage changes. All other installed files are byte-identical.
     val acceleratedVector = ModelFile(
@@ -54,7 +72,9 @@ internal object OfflineModelStore {
     fun directory(context: Context, model: OfflineModel) = File(root(context), model.id)
     fun installed(context: Context, model: OfflineModel): Boolean {
         val dir = directory(context, model)
-        return File(dir, ".ready").isFile && model.required.all {
+        return File(dir, ".ready").isFile &&
+            (model.archive || model.files.all { File(dir, it.name).length() == it.size }) &&
+            model.required.all {
             val f = File(dir, it)
             f.isDirectory || (f.isFile && f.length() > 0)
         }
@@ -62,13 +82,14 @@ internal object OfflineModelStore {
 
     fun acceleratedVector(context: Context, model: OfflineModel): File? =
         File(directory(context, model), OfflineCatalog.acceleratedVector.name).takeIf {
+            model.id == OfflineCatalog.SUPER_TONIC &&
             it.isFile && it.length() == OfflineCatalog.acceleratedVector.size
         }
 
     suspend fun installAcceleration(context: Context, model: OfflineModel, progress: (Float?) -> Unit) =
         withContext(Dispatchers.IO) {
             if (acceleratedVector(context, model) != null) return@withContext
-            check(installed(context, model)) { "Unduh model Supertonic terlebih dahulu." }
+            check(model.id == OfflineCatalog.SUPER_TONIC && installed(context, model)) { "Unduh model Supertonic terlebih dahulu." }
             val directory = directory(context, model)
             val spec = OfflineCatalog.acceleratedVector
             val temporary = File.createTempFile("acceleration-", ".partial", directory)
@@ -130,6 +151,7 @@ internal object OfflineModelStore {
             try {
                 var done = 0L
                 val total = model.bytes
+                check(temporary.usableSpace > total + 64L * 1024 * 1024) { "Ruang penyimpanan tidak cukup." }
                 var lastPercent = -1
                 model.files.forEach { spec ->
                     ensureActive()

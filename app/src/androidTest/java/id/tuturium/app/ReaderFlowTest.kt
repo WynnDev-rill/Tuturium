@@ -255,7 +255,7 @@ class ReaderFlowTest {
     @Test fun supertonicOpensTheSharedVoiceDetail() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("offlineVoiceSmoke") == "true")
         val context = compose.activity.applicationContext
-        val pack = OfflineCatalog.models.single()
+        val pack = OfflineCatalog.model(OfflineCatalog.SUPER_TONIC)
         runBlocking { OfflineModelStore.install(context, pack) {} }
         compose.onNodeWithContentDescription("Buka profil").performClick()
         compose.onNodeWithText("Pustaka Suara").performClick()

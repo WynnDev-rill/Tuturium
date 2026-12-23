@@ -21,10 +21,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class OfflinePass(
     val index: Int, val speech: PreparedSpeech, val pauseAfterMs: Int = 0, val extraPauseMs: Int = 0,
-    val translation: TranslationCursor? = null, val sourceOffset: Int = 0
+    val translation: TranslationCursor? = null, val sourceOffset: Int = 0, val styleContext: String? = null
 )
 
-internal class SupertonicBuffer(private val accelerated: Boolean = false) {
+internal class SupertonicBuffer(private val accelerated: Boolean = false, private val libra: Boolean = false) {
     private var inferenceRatio = 0.0
     private var measuredSteps = 8
     private var firstReadyAt = -1L
@@ -32,6 +32,7 @@ internal class SupertonicBuffer(private val accelerated: Boolean = false) {
     private val adaptiveVoice = AdaptiveVoice()
 
     fun playbackSteps(context: Context, rate: Float, remaining: Long, filling: Boolean, thermal: Int): Int {
+        if (libra) return 7 // Libra has fixed quality; never lower its generation settings to catch up.
         val quality = VoicePerformance.quality(context)
         if (quality != VoiceQuality.AUTO) return quality.choose(0, thermal)
         val cost = VoicePerformance.cost(context)
@@ -75,6 +76,17 @@ internal class SupertonicBuffer(private val accelerated: Boolean = false) {
     fun ready(playbackRate: Float, bufferedMs: Long, count: Int, endOfInput: Boolean, nowMs: Long): Boolean {
         if (count == 0) return false
         val demand = inferenceRatio * playbackRate
+        if (libra) {
+            // An under-speed generator cannot sustain 3x indefinitely. Build a larger runway,
+            // but never hide a stall by altering the voice, style or requested speed.
+            val reserveSeconds = when {
+                demand >= 1.0 -> 24
+                playbackRate >= 2f -> 12
+                else -> 5
+            }
+            return endOfInput || bufferedMs >= playbackRate * reserveSeconds * 1000 ||
+                count >= 384
+        }
         val targetSeconds = when {
             demand >= 1.12 -> 12
             demand >= 1.0 -> 7
@@ -108,15 +120,17 @@ internal class SupertonicBuffer(private val accelerated: Boolean = false) {
             remainingMs >= playbackRate * 18_000 && inferenceRatio * playbackRate < 0.8
 
     fun recoveryReady(playbackRate: Float, bufferedMs: Long, count: Int, finished: Boolean): Boolean {
-        val reserve = if (inferenceRatio * playbackRate >= 0.9) 12_000 else 6_000
-        return count > 0 && (finished || bufferedMs >= playbackRate * reserve || count >= 10)
+        val reserve = if (libra) {
+            if (inferenceRatio * playbackRate >= 0.9) 20_000 else 10_000
+        } else if (inferenceRatio * playbackRate >= 0.9) 12_000 else 6_000
+        return count > 0 && (finished || bufferedMs >= playbackRate * reserve || count >= if (libra) 384 else 10)
     }
 }
 
 /** Maintains one Media3 playlist for narration, with bounded PCM lookahead. */
 internal class OfflineAudio(
     private val context: Context,
-    private val synthesize: suspend (Context, OfflineVoice, String, File, Int, Boolean, Int) -> SynthesizedAudio = OfflineSynth::write
+    private val synthesize: (suspend (Context, OfflineVoice, String, File, Int, Boolean, Int) -> SynthesizedAudio)? = null
 ) {
     private var player: ExoPlayer? = null
     private var enhancer: android.media.audiofx.LoudnessEnhancer? = null
@@ -202,7 +216,8 @@ internal class OfflineAudio(
         // Hold CPU while Media3 renders or buffers, including when the display sleeps.
         engine.setWakeMode(C.WAKE_MODE_LOCAL)
         val room = Channel<Unit>(Channel.CONFLATED)
-        var buffer = SupertonicBuffer()
+        val libra = voice.model == OfflineCatalog.LIBRA
+        var buffer = SupertonicBuffer(libra = libra)
         bufferChanged = { room.trySend(Unit) }
         var sourceDone = false
         val translatedReserve = nextTranslatedPass?.let { TranslatedAudioReserve() }
@@ -223,7 +238,7 @@ internal class OfflineAudio(
             return sourceDone || remainingMs >= rate * reserve.startMs() ||
                 buffer.atCapacity(rate, remainingMs, count, thermal)
         }
-        val metrics = PlaybackMetrics(SystemClock.elapsedRealtime())
+        val metrics = PlaybackMetrics(SystemClock.elapsedRealtime(), libra)
         reportPerformance = { metrics.report(engine.playbackParameters.speed, SystemClock.elapsedRealtime()) }
         engine.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), false)
@@ -390,11 +405,12 @@ internal class OfflineAudio(
 
         producer = scope.launch {
             try {
-                OfflineSynth.withWarmModel(context) { accelerated ->
-                    buffer = SupertonicBuffer(accelerated)
+                OfflineSynth.withWarmModel(context, voice) { accelerated ->
+                    buffer = SupertonicBuffer(accelerated, libra)
                     metrics.accelerated = accelerated
                     val initial = passages.iterator()
                     var clipNumber = 0L
+                    var previousSpeech: String? = null
                     while (true) {
                         while (true) {
                             val full = bufferAtCapacity()
@@ -441,7 +457,10 @@ internal class OfflineAudio(
                             }
                             val steps = buffer.playbackSteps(context, rate, remaining, !started || recovering, thermal)
                             val compress = started && !recovering && buffer.compressionFits(rate, remaining, thermal)
-                            val audio = synthesize(context, voice, pass.speech.text, file, steps, compress, pass.pauseAfterMs)
+                            val audio = synthesize?.invoke(context, voice, pass.speech.text, file, steps, compress, pass.pauseAfterMs)
+                                ?: OfflineSynth.write(context, voice, pass.speech.text, file, steps, compress,
+                                    pass.pauseAfterMs, pass.styleContext ?: previousSpeech.takeIf { libra && pass.translation != null })
+                            previousSpeech = if (libra) pass.speech.text.takeLast(300) else null
                             ensureActive()
                             val finishedMs = SystemClock.elapsedRealtime()
                             if (!audio.cacheHit || startMs - preparationStarted >= 200) {
@@ -482,7 +501,7 @@ internal class OfflineAudio(
 }
 
 /** End-of-session diagnostics omit text, document IDs and file paths. All timings are monotonic. */
-private class PlaybackMetrics(private val startedAt: Long) {
+private class PlaybackMetrics(private val startedAt: Long, private val libra: Boolean) {
     var accelerated = false
     var peakThermal = 0
     private var firstAudioAt = -1L
@@ -526,7 +545,7 @@ private class PlaybackMetrics(private val startedAt: Long) {
         if (firstAudioAt < 0L && coldMs < 0L) return
         val stallMs = bufferedMs + if (bufferingAt < 0L) 0 else now - bufferingAt
         val startupMs = if (firstAudioAt < 0L) -1 else firstAudioAt - startedAt
-        android.util.Log.i("TuturiumSupertonic",
+        android.util.Log.i(if (libra) "TuturiumLibra" else "TuturiumSupertonic",
             "mobile_graph_selected=$accelerated speed=$speed startup_ms=$startupMs cold_clip_ms=$coldMs " +
                 "warm_synth_ms=$synthMs warm_source_ms=$audioMs cached_clips=$cached " +
                 stepCount.indices.filter { stepCount[it] > 0 }.joinToString(" ", postfix = " ") { "steps_$it=${stepCount[it]}" } +

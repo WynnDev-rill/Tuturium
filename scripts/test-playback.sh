@@ -13,7 +13,10 @@ adb shell settings put global private_dns_mode off || true
 adb shell cmd connectivity airplane-mode disable || true
 adb shell svc wifi enable || true
 
-if ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.offlineVoiceSmoke=true; then
+if ./gradlew --no-daemon connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.offlineVoiceSmoke=true &&
+   ./gradlew --no-daemon connectedDebugAndroidTest \
+     -Pandroid.testInstrumentationRunnerArguments.libraVoiceSmoke=true \
+     '-Pandroid.testInstrumentationRunnerArguments.class=id.tuturium.app.OfflineVoiceRuntimeTest#libraIndonesianVoiceProducesAudioAndCache'; then
     adb logcat -d -s TuturiumVoiceBenchmark:I
     exit 0
 fi
