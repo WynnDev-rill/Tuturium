@@ -23,4 +23,4 @@
 
 # JNI method names are referenced by the translation runtime.
 -keep class id.tuturium.app.NativeTranslation { native <methods>; }
--keep class ai.onnxruntime.** { *; }
+-keep class id.tuturium.app.LibraNative { *; }

@@ -353,10 +353,14 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
         modelDownloadJob = viewModelScope.launch {
             try {
                 if (acceleration) {
-                    OfflineModelStore.installAcceleration(app, model) { modelDownloadProgress = it }
+                    OfflineModelStore.installAcceleration(app, model) { value ->
+                        viewModelScope.launch { if (downloadingModel == id) modelDownloadProgress = value }
+                    }
                     acceleratedSupertonic = true
                 } else {
-                    OfflineModelStore.install(app, model) { modelDownloadProgress = it }
+                    OfflineModelStore.install(app, model) { value ->
+                        viewModelScope.launch { if (downloadingModel == id) modelDownloadProgress = value }
+                    }
                     installedModels = installedModels + id
                 }
             } catch (error: CancellationException) { throw error }
@@ -371,7 +375,7 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun previewOfflineVoice(voice: OfflineVoice) {
         if (voice.model !in installedModels) {
-            previewError = "Unduh Supertonic untuk mendengarkan pratinjau."
+            previewError = "Unduh paket suara ini untuk mendengarkan pratinjau."
             return
         }
         if (ReadingService.state.value.playing || ReadingService.state.value.loading)
@@ -385,7 +389,7 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
             onRendering = { previewLoading = !it },
             onDone = { previewingVoice = null; previewLoading = false },
             onError = {
-                previewError = "Pratinjau Supertonic gagal: " + it.message.orEmpty()
+                previewError = "Pratinjau suara gagal: " + it.message.orEmpty()
                 previewingVoice = null
                 previewLoading = false
             })

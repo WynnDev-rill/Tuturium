@@ -123,7 +123,8 @@ fun ListeningSettingsV2(model: TuturiumModel, onBack: () -> Unit) {
 }
 
 private fun voiceSubtitle(voice: VoiceChoice): String = when {
-    OfflineCatalog.voice(voice.name) != null -> "Supertonic 3 · Offline"
+    OfflineCatalog.voice(voice.name)?.model == OfflineCatalog.SUPER_TONIC -> "Supertonic 3 · Offline"
+    OfflineCatalog.voice(voice.name)?.model == OfflineCatalog.LIBRA -> "Libra TTS · Offline"
     voice.name == GOOGLE_ID_AUTO -> "Google TTS · Pilihan otomatis"
     voice.network -> "Google TTS · Online"
     else -> "Google TTS · Offline"
@@ -148,12 +149,12 @@ fun VoiceLibraryV2(model: TuturiumModel, onBack: () -> Unit) {
 fun VoiceLibraryContent(model: TuturiumModel, modifier: Modifier = Modifier) {
     LaunchedEffect(model) { model.refreshOfflineModels() }
     val google = googleIndonesianVoices(model.voices)
-    val pack = OfflineCatalog.models.single()
-    val installed = pack.id in model.installedModels
-    val supertonic = if (installed) pack.voices.map {
-        VoiceChoice(it.id, "id", it.label, quality = 0)
-    } else emptyList()
-    val voices = google + supertonic
+    val installedVoices = OfflineCatalog.models.associate { pack ->
+        pack.id to if (pack.id in model.installedModels) pack.voices.map {
+            VoiceChoice(it.id, "id", it.label, quality = 0)
+        } else emptyList()
+    }
+    val voices = google + installedVoices.values.flatten()
     val selected = voices.firstOrNull { it.name == model.settings.voice }
         ?: resolveIndonesianVoice(google, model.settings.voice)
     var openedName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -231,17 +232,22 @@ fun VoiceLibraryContent(model: TuturiumModel, modifier: Modifier = Modifier) {
         } else items(google, key = { it.name }) { voice ->
             VoiceLibraryRow(voice, google, selected?.name == voice.name) { openedName = voice.name }
         }
-        item {
-            Spacer(Modifier.height(14.dp))
-            Text("Supertonic 3", style = MaterialTheme.typography.titleLarge)
-            Text("Suara bahasa Indonesia di perangkat",
-                color = SpeechifyMuted, style = MaterialTheme.typography.bodySmall)
-        }
-        if (!installed || !model.acceleratedSupertonic) {
-            item { OfflineModelCard(model, pack, acceleration = installed) }
-        }
-        if (installed) items(supertonic, key = { it.name }) { voice ->
-            VoiceLibraryRow(voice, google, selected?.name == voice.name) { openedName = voice.name }
+        for (pack in OfflineCatalog.models) {
+            val installed = pack.id in model.installedModels
+            item {
+                Spacer(Modifier.height(14.dp))
+                Text(if (pack.id == OfflineCatalog.LIBRA) "Libra TTS" else "Supertonic 3",
+                    style = MaterialTheme.typography.titleLarge)
+                Text(if (pack.id == OfflineCatalog.LIBRA) "Suara Indonesia dengan gaya ekspresif"
+                    else "Suara bahasa Indonesia di perangkat",
+                    color = SpeechifyMuted, style = MaterialTheme.typography.bodySmall)
+            }
+            if (!installed || pack.id == OfflineCatalog.SUPER_TONIC && !model.acceleratedSupertonic) {
+                item { OfflineModelCard(model, pack, acceleration = installed) }
+            }
+            if (installed) items(installedVoices.getValue(pack.id), key = { it.name }) { voice ->
+                VoiceLibraryRow(voice, google, selected?.name == voice.name) { openedName = voice.name }
+            }
         }
         if (model.voiceStatus.isNotBlank() && voices.isNotEmpty()) item {
             Text(model.voiceStatus, style = MaterialTheme.typography.bodySmall, color = SpeechifyMuted)
@@ -549,7 +555,7 @@ private fun OfflineModelCard(model: TuturiumModel, pack: OfflineModel, accelerat
                 }
                 if (!downloading) IconButton(onClick = { model.downloadVoiceModel(pack.id, acceleration) },
                     enabled = model.downloadingModel == null) {
-                    Icon(Icons.Rounded.Download, if (acceleration) "Unduh akselerasi Supertonic" else "Unduh Supertonic 3")
+                    Icon(Icons.Rounded.Download, if (acceleration) "Unduh akselerasi Supertonic" else "Unduh ${pack.label}")
                 }
                 if (downloading) IconButton(onClick = model::cancelVoiceDownload) {
                     Icon(Icons.Rounded.Close, "Batalkan unduhan")

@@ -1,3 +1,10 @@
+## Tuturium 1.3.59
+
+- Libra TTS dapat diunduh secara opsional di Pustaka Suara, dengan delapan suara Indonesia (Nina, Sofia, Aliya, Maya, Omar, Jon, Bob, Sam) dan bobot BF16. Tidak ada pengurangan ke Q8 otomatis.
+- Pengaturan Suara: kualitas Supertonic tetap adaptif; eksperimen NNAPI dan tampilan perbandingan CPU dihapus. Libra menyediakan gaya otomatis, netral, atau 12 ekspresi manual.
+- Analisis gaya berjalan offline memakai model Indonesia yang kecil dan petunjuk konteks; jika tidak yakin, gaya netral. Teks asli tidak diubah. Lihat [batasan model gaya](../models/libra-emotion/README.md).
+- Sesi Libra menjaga model tetap hangat, memakai cache dengan identitas suara dan gaya, dan memperbesar cadangan saat pemutaran cepat. Target 3× tanpa jeda belum boleh dinyatakan tercapai tanpa pengukuran berkelanjutan pada POCO F6.
+
 ## Tuturium 1.3.58
 
 - Buku panjang memakai indeks teks bersama. Perpustakaan menampilkan estimasi awal tanpa memuat seluruh buku besar untuk menghitung durasi.

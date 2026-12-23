@@ -763,13 +763,16 @@ class ReadingService : Service() {
         val firstSourceOffset = speechOffset
         val passages = sequence {
             val initialPause = document.pauseAfter(cursor?.block?.passes?.last ?: startIndex, options)
-            yield(OfflinePass(startIndex, first, initialPause.totalMs, initialPause.extraMs, cursor, firstSourceOffset))
+            yield(OfflinePass(startIndex, first, initialPause.totalMs, initialPause.extraMs, cursor,
+                firstSourceOffset, if (cursor == null && voice.model == OfflineCatalog.LIBRA)
+                    libraContextForPass(document, startIndex) else null))
             if (cursor == null) {
                 for (index in startIndex + 1 until document.passes.size) {
                     val speech = passagesPipeline.prepare(index)
                     if (speech.text.isNotBlank()) {
                         val pause = document.pauseAfter(index, options)
-                        yield(OfflinePass(index, speech, pause.totalMs, pause.extraMs))
+                        yield(OfflinePass(index, speech, pause.totalMs, pause.extraMs, styleContext =
+                            if (voice.model == OfflineCatalog.LIBRA) libraContextForPass(document, index) else null))
                     }
                 }
             }
@@ -857,7 +860,7 @@ class ReadingService : Service() {
             },
             onError = { error ->
                 fail(if (error is TranslationUnavailable) error.message.orEmpty()
-                    else "Suara Supertonic gagal: " + error.message.orEmpty())
+                    else "Suara offline gagal: " + error.message.orEmpty())
             },
             nextTranslatedPass = nextTranslatedPass,
             onTranslationLookahead = { pass, readyMs, rate ->

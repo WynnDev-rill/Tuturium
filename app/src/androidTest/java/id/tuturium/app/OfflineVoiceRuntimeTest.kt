@@ -19,27 +19,28 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class OfflineVoiceRuntimeTest {
-    @Test(timeout = 600000L)
-    fun experimentalVoiceProducesAudioOrFallsBack() = runBlocking {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("offlineVoiceSmoke") == "true")
+    @Test(timeout = 900000L)
+    fun libraIndonesianVoiceProducesAudioAndCache() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("libraVoiceSmoke") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val pack = OfflineCatalog.models.single()
+        val pack = OfflineCatalog.model(OfflineCatalog.LIBRA)
         OfflineModelStore.install(context, pack) {}
-        val prefs = VoicePerformance.prefs(context)
-        val original = prefs.getBoolean("nnapi", false)
-        val wav = File.createTempFile("voice-test", ".wav", context.cacheDir)
+        val wav = File.createTempFile("libra-test", ".wav", context.cacheDir)
+        val original = LibraStylePreferences.read(context)
         try {
-            for (enabled in listOf(false, true, false)) {
-                prefs.edit().putBoolean("nnapi", enabled).remove("failed").apply()
-                val text = if (enabled) "Hari ini kita membaca." else "Suara pembaca buku."
-                val clip = OfflineSynth.write(context, pack.voices.first(), text, wav, 22)
-                assertTrue(clip.durationMs > 100 && clip.cues.isNotEmpty())
-                assertTrue(wav.length() > 2000)
-                if (enabled) assertTrue(prefs.getBoolean("failed", false) ||
-                    prefs.getInt("true-22-count", 0) > 0)
-            }
+            LibraStylePreferences.write(context, LibraStyle.WARM)
+            val text = "Selamat pagi. Mari membaca buku bahasa Indonesia dengan tenang."
+            val voice = pack.voices.first()
+            val start = android.os.SystemClock.elapsedRealtime()
+            val first = OfflineSynth.write(context, voice, text, wav)
+            assertTrue(first.durationMs > 100 && first.cues.isNotEmpty())
+            assertTrue(wav.length() > 2000)
+            assertEquals(24_000, ByteBuffer.wrap(wav.readBytes(), 24, 4).order(ByteOrder.LITTLE_ENDIAN).int)
+            android.util.Log.i("TuturiumVoiceBenchmark", "Libra synthesis ms=" +
+                (android.os.SystemClock.elapsedRealtime() - start) + " source ms=" + first.durationMs)
+            assertTrue(OfflineSynth.write(context, voice, text, wav).cacheHit)
         } finally {
-            prefs.edit().putBoolean("nnapi", original).remove("failed").apply()
+            LibraStylePreferences.write(context, original)
             wav.delete()
         }
         Unit
@@ -55,7 +56,7 @@ class OfflineVoiceRuntimeTest {
         val context = instrumentation.targetContext
         // The slow network/inference check runs only when CI explicitly requests it.
         assumeTrue(InstrumentationRegistry.getArguments().getString("offlineVoiceSmoke") == "true")
-        for (pack in OfflineCatalog.models) {
+        for (pack in OfflineCatalog.models.filter { it.id != OfflineCatalog.LIBRA }) {
             OfflineModelStore.install(context, pack) {}
             assertTrue("Model not installed: " + pack.id, OfflineModelStore.installed(context, pack))
             for (voice in pack.voices) {
@@ -90,7 +91,7 @@ class OfflineVoiceRuntimeTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         assumeTrue(InstrumentationRegistry.getArguments().getString("offlineVoiceSmoke") == "true")
         val context = instrumentation.targetContext
-        val pack = OfflineCatalog.models.single()
+        val pack = OfflineCatalog.model(OfflineCatalog.SUPER_TONIC)
         OfflineModelStore.install(context, pack) {}
         val passages = listOf(
             "Setelah kereta meninggalkan stasiun, Dini memeriksa tiket dan membaca nama penumpang.",
@@ -166,7 +167,7 @@ class OfflineVoiceRuntimeTest {
     fun highRatesPlayEveryQueuedPassThroughToItsLastCue() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("offlineVoiceSmoke") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val model = OfflineCatalog.models.single()
+        val model = OfflineCatalog.model(OfflineCatalog.SUPER_TONIC)
         OfflineModelStore.install(context, model) {}
         val passages = listOf(
             "Kalimat pertama dibaca sampai kata terakhir.",
@@ -213,7 +214,7 @@ class OfflineVoiceRuntimeTest {
         assumeTrue(InstrumentationRegistry.getArguments().getString("offlineVoiceSmoke") == "true")
         assumeTrue(android.os.Build.VERSION.SDK_INT >= 29)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val pack = OfflineCatalog.models.single()
+        val pack = OfflineCatalog.model(OfflineCatalog.SUPER_TONIC)
         OfflineModelStore.install(context, pack) {}
         val voice = pack.voices.first()
         val text = "Di dermaga, penjaga kapal menyerahkan daftar penumpang kepada petugas. " +
@@ -260,7 +261,7 @@ class OfflineVoiceRuntimeTest {
         assumeTrue(android.os.Build.VERSION.SDK_INT >= 29)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        val pack = OfflineCatalog.models.single()
+        val pack = OfflineCatalog.model(OfflineCatalog.SUPER_TONIC)
         OfflineModelStore.install(context, pack) {}
         val voice = pack.voices.first()
         val previous = ReadingSettings.read(context)
@@ -328,7 +329,7 @@ class OfflineVoiceRuntimeTest {
             var interrupted = false
             val done = CompletableDeferred<Unit>()
             try {
-                engine.play(this, OfflineCatalog.models.single().voices.first(), passages.asSequence(), 4f, 1f,
+                engine.play(this, OfflineCatalog.model(OfflineCatalog.SUPER_TONIC).voices.first(), passages.asSequence(), 4f, 1f,
                     onPass = { started += it.index }, onSpoken = { pass, _ -> spoken += pass.index },
                     onRange = {}, onRendering = { if (!it && started.isNotEmpty()) interrupted = true },
                     onDone = { done.complete(Unit) }, onError = { done.completeExceptionally(it) })

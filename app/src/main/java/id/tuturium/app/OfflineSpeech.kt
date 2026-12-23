@@ -11,50 +11,38 @@ import java.nio.ByteOrder
 internal object OfflineSynth {
     private val dispatcher = Dispatchers.IO.limitedParallelism(1)
     private var sherpa: OfflineTts? = null
-    private var neural: NeuralVoiceClient? = null
+    private var libraHandle = 0L
+    private var libraStyleClassifier: LibraStyleClassifier? = null
 
-    private fun closeNeural() {
-        neural?.close()
-        neural = null
+    private fun releaseLibra() {
+        if (libraHandle != 0L) {
+            runCatching { LibraNative.destroy(libraHandle) }
+            libraHandle = 0L
+        }
+        libraStyleClassifier = null
     }
 
-    private fun useNeural(context: Context): Boolean {
-        val prefs = VoicePerformance.prefs(context)
-        // A failure on the former four-session backend does not blacklist vector-only NNAPI.
-        if (!prefs.getBoolean("vectorOnly", false)) {
-            prefs.edit().putBoolean("vectorOnly", true).remove("failed").remove("testing").apply()
-        }
-        if (neural == null && prefs.getBoolean("testing", false)) {
-            prefs.edit().remove("testing").putBoolean("failed", true).apply()
-        }
-        return prefs.getBoolean("nnapi", false) && !prefs.getBoolean("failed", false)
+    private fun libraModel(context: Context): Long {
+        if (libraHandle != 0L) return libraHandle
+        val model = OfflineCatalog.model(OfflineCatalog.LIBRA)
+        check(OfflineModelStore.installed(context, model)) { "Unduh Libra TTS terlebih dahulu." }
+        check(LibraNative.isAvailable) { "Mesin Libra tidak tersedia pada perangkat ini." }
+        sherpa?.release()
+        sherpa = null
+        val weights = File(OfflineModelStore.directory(context, model), model.files.first().name)
+        libraHandle = LibraNative.create(weights.absolutePath, libraThreadCount(Runtime.getRuntime().availableProcessors()), "cpu")
+        check(libraHandle != 0L) { "Gagal memuat Libra TTS." }
+        return libraHandle
     }
 
-    private fun neuralAudio(context: Context, voice: OfflineVoice, raw: String, steps: Int): GeneratedAudio? {
-        val prefs = VoicePerformance.prefs(context)
-        val first = neural == null
-        if (first) {
-            VoicePerformance.status.value = "Menguji NNAPI…"
-            prefs.edit().putBoolean("testing", true).commit()
-        }
-        try {
-            if (android.os.Build.VERSION.SDK_INT < 29) error("NNAPI memerlukan Android 10")
-            val engine = neural ?: run {
-                sherpa?.release()
-                sherpa = null
-                NeuralVoiceClient(context.applicationContext, vectorOverride != null).also { neural = it }
-            }
-            val samples = engine.generate(raw, voice.speaker, steps)
-            if (first) prefs.edit().remove("testing").apply()
-            return GeneratedAudio(samples, 44100)
-        } catch (failure: Throwable) {
-            if (failure !is Exception && failure !is LinkageError) throw failure
-            prefs.edit().remove("testing").putBoolean("failed", true).apply()
-            VoicePerformance.status.value = "NNAPI gagal · kembali ke CPU"
-            android.util.Log.w("TuturiumVoice", "NNAPI: ${failure.javaClass.simpleName}")
-            closeNeural()
-            return null
-        }
+    private fun style(context: Context, text: String, surrounding: String?): String? {
+        val selected = LibraStylePreferences.read(context)
+        if (selected != LibraStyle.AUTO) return selected.id?.takeUnless { it == "none" }
+        val classifier = libraStyleClassifier ?: LibraStyleClassifier(
+            File(OfflineModelStore.directory(context, OfflineCatalog.model(OfflineCatalog.LIBRA)), "style-v1.txt")
+        ).also { libraStyleClassifier = it }
+        val predicted = classifier.classify(text, surrounding)
+        return predicted?.takeIf { id -> LibraStyle.entries.any { it.id == id && it != LibraStyle.NONE } }
     }
 
     private var vectorOverride: File? = null
@@ -63,18 +51,18 @@ internal object OfflineSynth {
 
     private fun selectGraph(context: Context) {
         if (sessions != 0) return
-        val vector = OfflineModelStore.acceleratedVector(context, OfflineCatalog.models.single())
+        val vector = OfflineModelStore.acceleratedVector(context, OfflineCatalog.model(OfflineCatalog.SUPER_TONIC))
             ?.takeUnless { it == failedOverride }
         if (vector == vectorOverride) return
         sherpa?.release()
         sherpa = null
-        closeNeural()
         vectorOverride = vector
     }
 
     private fun load(context: Context): OfflineTts {
         sherpa?.let { return it }
-        val model = OfflineCatalog.models.single()
+        releaseLibra()
+        val model = OfflineCatalog.model(OfflineCatalog.SUPER_TONIC)
         check(OfflineModelStore.installed(context, model)) { "Unduh model Supertonic terlebih dahulu." }
         val dir = OfflineModelStore.directory(context, model)
         fun path(file: String) = File(dir, file).absolutePath
@@ -104,15 +92,15 @@ internal object OfflineSynth {
     private var releaseJob: Job? = null
     private var sessions = 0
 
-    suspend fun withWarmModel(context: Context, block: suspend (Boolean) -> Unit) {
+    suspend fun withWarmModel(context: Context, voice: OfflineVoice? = null, block: suspend (Boolean) -> Unit) {
         var retained = false
         try {
             val accelerated = withContext(dispatcher) {
-                selectGraph(context)
+                if (voice?.model != OfflineCatalog.LIBRA) selectGraph(context)
                 sessions++
                 retained = true
                 releaseJob?.cancel()
-                vectorOverride != null
+                voice?.model != OfflineCatalog.LIBRA && vectorOverride != null
             }
             block(accelerated)
         } finally {
@@ -130,7 +118,7 @@ internal object OfflineSynth {
         releaseJob?.cancel()
         releaseJob = lifetime.launch {
             delay(45_000)
-            closeNeural()
+            releaseLibra()
             runCatching { sherpa?.release() }
             sherpa = null
         }
@@ -141,10 +129,10 @@ internal object OfflineSynth {
             context.getSystemService(android.os.PowerManager::class.java).currentThermalStatus >=
             android.os.PowerManager.THERMAL_STATUS_MODERATE
         ) return@withContext
-        if (OfflineModelStore.installed(context, OfflineCatalog.models.single())) {
+        if (OfflineModelStore.installed(context, OfflineCatalog.model(OfflineCatalog.SUPER_TONIC))) {
             try {
                 selectGraph(context)
-                if (!useNeural(context)) runCatching { load(context) }
+                runCatching { load(context) }
             } finally {
                 releaseWhenIdle()
             }
@@ -159,8 +147,8 @@ internal object OfflineSynth {
         if (android.os.Build.VERSION.SDK_INT >= 29 &&
             context.getSystemService(android.os.PowerManager::class.java).currentThermalStatus >=
             android.os.PowerManager.THERMAL_STATUS_MODERATE) return@withContext
-        withWarmModel(context) { accelerated ->
-            val buffer = SupertonicBuffer(accelerated)
+        withWarmModel(context, voice) { accelerated ->
+            val buffer = SupertonicBuffer(accelerated, libra = voice.model == OfflineCatalog.LIBRA)
             val pipeline = NarrationPipeline(document, options)
             for (i in index until minOf(index + 2, document.passes.size)) {
                 ensureActive()
@@ -172,7 +160,8 @@ internal object OfflineSynth {
                 val temp = File.createTempFile("prefetch-", ".wav", context.cacheDir)
                 try {
                     val steps = buffer.playbackSteps(context, playbackRate, 0, filling = true, thermal = 0)
-                    write(context, voice, text, temp, steps, pauseAfterMs = document.pauseAfter(i, options).totalMs)
+                    write(context, voice, text, temp, steps, pauseAfterMs = document.pauseAfter(i, options).totalMs,
+                        surrounding = if (voice.model == OfflineCatalog.LIBRA) libraContextForPass(document, i) else null)
                 } finally {
                     temp.delete()
                 }
@@ -181,22 +170,25 @@ internal object OfflineSynth {
     }
 
     suspend fun write(context: Context, voice: OfflineVoice, text: String, target: File,
-        steps: Int = 8, compressCache: Boolean = false, pauseAfterMs: Int = 0): SynthesizedAudio =
+        steps: Int = 8, compressCache: Boolean = false, pauseAfterMs: Int = 0, surrounding: String? = null): SynthesizedAudio =
         withContext(dispatcher) {
             releaseJob?.cancel()
             try {
-                selectGraph(context)
-                val cache = NarrationAudioCache(File(context.cacheDir, "supertonic-audio"))
                 val model = OfflineCatalog.model(voice.model)
-                var hybrid = useNeural(context)
-                val requestedHybrid = hybrid
-                if (!hybrid) closeNeural()
+                check(OfflineModelStore.installed(context, model)) { "Unduh paket suara terlebih dahulu." }
+                val libra = voice.model == OfflineCatalog.LIBRA
+                // The same cache directory is cleared by the existing storage screen.
+                val cache = NarrationAudioCache(File(context.cacheDir, "supertonic-audio"))
+                val style = if (libra) style(context, text, surrounding) else null
+                if (!libra) selectGraph(context)
                 fun key(quality: Int, accelerated: Boolean): String {
+                    if (libra) return "libra-v1/${model.files.joinToString("/") { it.sha256 }}/${voice.id}/id/${style ?: "none"}/seed0/gain-v2/word-cues/$pauseAfterMs"
                     val graph = if (accelerated) OfflineCatalog.acceleratedVector.sha256 else model.files.single().sha256
-                    val prefix = if (hybrid) "nnapi-vector-v2/" else ""
-                    return "$prefix$graph/${voice.id}/id/$quality/gain-v2/flow-v3-word-cues/$pauseAfterMs"
+                    return "$graph/${voice.id}/id/$quality/gain-v2/flow-v3-word-cues/$pauseAfterMs"
                 }
-                if (OfflineModelStore.installed(context, model)) {
+                if (libra) {
+                    cache.restore(text, key(steps, false), target)?.let { return@withContext it }
+                } else {
                     val accelerated = vectorOverride != null
                     val candidates = if (VoicePerformance.quality(context) == VoiceQuality.AUTO)
                         listOf(22, 18, 14, 10, 8, 7) else listOf(steps)
@@ -226,9 +218,11 @@ internal object OfflineSynth {
                     for ((index, range) in ranges.withIndex()) {
                         ensureActive()
                         val raw = text.substring(range)
-                        val delegated = if (hybrid) neuralAudio(context, voice, raw, steps) else null
-                        hybrid = delegated != null
-                        val pcm = delegated ?: cpu(raw)
+                        val pcm = if (libra) {
+                            val samples = LibraNative.synthesize(libraModel(context), raw,
+                                OfflineCatalog.libraVoices[voice.speaker], style, 0)
+                            GeneratedAudio(FloatArray(samples.size) { samples[it] / 32768f }, LibraNative.SAMPLE_RATE)
+                        } else cpu(raw)
                         ensureActive()
                         check(pcm.samples.isNotEmpty() && pcm.sampleRate > 0)
                         if (rate == 0) rate = pcm.sampleRate
@@ -269,14 +263,12 @@ internal object OfflineSynth {
                 }
                 SynthesizedAudio(cues, bytes * 500L / rate).also {
                     ensureActive()
-                    if (requestedHybrid != hybrid) return@also
                     val elapsed = android.os.SystemClock.elapsedRealtime() - started
-                    VoicePerformance.record(context, hybrid, steps, it.durationMs, elapsed.coerceAtLeast(1))
-                    val backend = if (hybrid) "NNAPI + CPU" else "CPU"
-                    VoicePerformance.status.value = "Terakhir · $backend · $steps langkah"
+                    if (!libra) VoicePerformance.record(context, false, steps, it.durationMs, elapsed.coerceAtLeast(1))
+                    val config = key(steps, !libra && vectorOverride != null)
                     if (!compressCache || it.durationMs !in 2_000L..30_000L ||
-                        !saveOpus(context, cache, key(steps, vectorOverride != null), text, target, rate, it) { ensureActive() }) {
-                        cache.save(text, key(steps, vectorOverride != null), target, it)
+                        !saveOpus(context, cache, config, text, target, rate, it) { ensureActive() }) {
+                        cache.save(text, config, target, it)
                     }
                 }
             } finally {
@@ -307,6 +299,16 @@ internal object OfflineSynth {
         }
     }
 
+}
+
+// Four workers on a typical F6 leave LITTLE cores available for playback and UI.
+internal fun libraThreadCount(available: Int): Int = available.coerceIn(1, 4)
+
+internal fun libraContextForPass(document: ReadingDocument, index: Int): String? {
+    val current = document.passes.getOrNull(index) ?: return null
+    val neighbors = listOfNotNull(document.passes.getOrNull(index - 2), document.passes.getOrNull(index - 1))
+        .filter { it.section == current.section && it.paragraph == current.paragraph }
+    return neighbors.joinToString(" ") { it.text.take(300) }.takeIf { it.isNotBlank() }
 }
 
 internal fun synthesisThreadCount(available: Int): Int = when {

@@ -6,7 +6,8 @@ class OfflineVoiceCatalogTest {
         val voices = OfflineCatalog.models.flatMap { it.voices }
         assertEquals(voices.size, voices.map { it.id }.distinct().size)
         assertEquals(10, OfflineCatalog.models.first { it.id == "supertonic3" }.voices.size)
-        assertEquals(listOf("supertonic3"), OfflineCatalog.models.map { it.id })
+        assertEquals(listOf("supertonic3", "libra"), OfflineCatalog.models.map { it.id })
+        assertEquals(8, OfflineCatalog.model(OfflineCatalog.LIBRA).voices.size)
         assertTrue(OfflineCatalog.models.all { it.files.isNotEmpty() && it.files.all { f -> f.url.startsWith("https://") && f.size > 0 && f.sha256.matches(Regex("[0-9a-f]{64}")) } })
     }
     @Test fun noUnknownModelCanBeSelected() {
