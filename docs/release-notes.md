@@ -1,3 +1,8 @@
+## Tuturium 1.3.60
+
+- Memperbaiki kegagalan Libra ketika pustaka C++ dinamis tidak disertakan di APK. Runtime sekarang menggunakan pustaka C++ statis terisolasi. Paket model BF16 dan pengaturan yang sudah diunduh tetap digunakan.
+- Informasi galat pemuatan native ditampilkan dan dicatat; tes memeriksa pemuatan runtime sebelum mengunduh model.
+
 ## Tuturium 1.3.59
 
 - Libra TTS dapat diunduh secara opsional di Pustaka Suara, dengan delapan suara Indonesia (Nina, Sofia, Aliya, Maya, Omar, Jon, Bob, Sam) dan bobot BF16. Tidak ada pengurangan ke Q8 otomatis.

@@ -1,26 +1,32 @@
 package id.tuturium.app
 
 import androidx.annotation.Keep
+import android.util.Log
 import java.io.IOException
 
 /** Local Libra runtime. All generation stays in-process; model weights are downloaded separately. */
 @Keep
 object LibraNative {
     const val SAMPLE_RATE = 24_000
-    val isAvailable: Boolean by lazy {
+    private val loadFailure: Throwable? by lazy {
         try {
             System.loadLibrary("tuturium_libra")
-            true
-        } catch (_: UnsatisfiedLinkError) {
-            false
-        } catch (_: SecurityException) {
-            false
+            null
+        } catch (failure: UnsatisfiedLinkError) {
+            Log.e("TuturiumLibra", "Could not load the native Libra runtime", failure)
+            failure
+        } catch (failure: SecurityException) {
+            Log.e("TuturiumLibra", "Native Libra runtime permission failure", failure)
+            failure
         }
     }
+    val isAvailable: Boolean get() = loadFailure == null
 
     @Throws(IOException::class)
     fun create(modelPath: String, threads: Int, backend: String = "cpu"): Long {
-        if (!isAvailable) throw IOException("Mesin suara Libra tidak tersedia pada perangkat ini.")
+        loadFailure?.let { failure ->
+            throw IOException("Mesin Libra gagal dimuat: " + (failure.message ?: failure.javaClass.simpleName), failure)
+        }
         return createNative(modelPath, threads, backend).also {
             if (it == 0L) throw IOException("Libra tidak dapat membuka model.")
         }

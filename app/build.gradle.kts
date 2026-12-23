@@ -67,7 +67,7 @@ val libraRuntimeRoot = layout.buildDirectory.dir("libra-runtime")
 val buildLibraRuntime = tasks.register<Exec>("buildLibraRuntime") {
     inputs.file(rootProject.file("scripts/build-libra-runtime.sh"))
     inputs.dir(file("src/main/libra-native"))
-    inputs.property("gpu", providers.environmentVariable("TUTURIUM_LIBRA_GPU").orElse("1"))
+    inputs.property("gpu", providers.environmentVariable("TUTURIUM_LIBRA_GPU").orElse("0"))
     inputs.property("abis", providers.environmentVariable("TUTURIUM_LIBRA_ABIS").orElse("arm64-v8a x86_64"))
     outputs.dir(libraRuntimeRoot.map { it.dir("jni") })
     outputs.dir(libraRuntimeRoot.map { it.dir("assets/licenses") })
@@ -94,8 +94,8 @@ android {
         resourceConfigurations += listOf("en", "id")
         minSdk = 26
         targetSdk = 35
-        versionCode = 10359
-        versionName = "1.3.59"
+        versionCode = 10360
+        versionName = "1.3.60"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Client IDs are public identifiers, not OAuth client secrets.
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID",

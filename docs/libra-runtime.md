@@ -2,7 +2,7 @@
 
 - Model: [Ekam/Libra-TTS](https://huggingface.co/Ekam/Libra-TTS), Apache-2.0, 8 suara, bahasa Indonesia `id`, 24 kHz mono. Model utama 307 M parameter; decoder 114 M. Gaya suara ditetapkan lewat opsi `style`.
 - Paket [BF16](https://huggingface.co/audio-cpp/audio.cpp-gguf/blob/main/Libra-TTS-GGUF/libra-tts-bf16.gguf) dari audio.cpp (commit `af8e30c95ed885d889cee2d4963c10204d6730bb`), 999421536 byte, SHA-256 `8385c9f341f1493c8335404e7eede5a769dfdd74b572f73b73f40de317d370ca`. Bobot talker dan predictor BF16; decoder mempertahankan presisi FP16/FP32 sumber. Tidak ada fallback ke kuantisasi Q8. Pengemasan GGUF bukan model llama.cpp, dan tidak menggunakan mesin terjemahan.
-- [audio.cpp](https://github.com/0xShug0/audio.cpp/tree/d7d8dd26f5e9edd43098678ed2e7f88524ee58e5), Apache-2.0, disematkan dengan C ABI lokal. Gradle membangun JNI dari sumber yang dipin, terpisah dari GGML milik TranslateGemma. Bobot GGUF diunduh terpisah di Pustaka Suara.
+- [audio.cpp](https://github.com/0xShug0/audio.cpp/tree/d7d8dd26f5e9edd43098678ed2e7f88524ee58e5), Apache-2.0, disematkan dengan C ABI lokal. Gradle membangun JNI dari sumber yang dipin, terpisah dari GGML milik TranslateGemma. Bobot GGUF diunduh terpisah di Pustaka Suara. Runtime C++ ditautkan secara statis dan simbol internal disembunyikan, sehingga tidak memerlukan libc++_shared.so di APK.
 - [Validasi upstream](https://github.com/0xShug0/audio.cpp/blob/main/docs/community_models/libra_tts.md): pada satu kalimat uji bahasa Inggris, BF16 menghasilkan WAV identik dengan checkpoint Safetensors; FP16 biasa menghasilkan durasi berbeda. Ini bukti terbatas, bukan garansi hasil audio identik dengan demo pada semua perangkat.
 
 ## Sasaran kecepatan

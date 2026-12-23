@@ -26,7 +26,6 @@ internal object OfflineSynth {
         if (libraHandle != 0L) return libraHandle
         val model = OfflineCatalog.model(OfflineCatalog.LIBRA)
         check(OfflineModelStore.installed(context, model)) { "Unduh Libra TTS terlebih dahulu." }
-        check(LibraNative.isAvailable) { "Mesin Libra tidak tersedia pada perangkat ini." }
         sherpa?.release()
         sherpa = null
         val weights = File(OfflineModelStore.directory(context, model), model.files.first().name)

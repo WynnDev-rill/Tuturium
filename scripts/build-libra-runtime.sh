@@ -39,6 +39,8 @@ printf 'Libra TTS by Ekam Brar (Apache-2.0): https://huggingface.co/Ekam/Libra-T
 
 # libtuturium_libra.so exports JNI symbols only. Compile audio.cpp static and
 # avoid linking against the different ggml already used by TranslateGemma.
+# The app APK does not ship libc++_shared; linking the C++ runtime privately
+# avoids a dlopen failure and prevents C++ symbol interposition between engines.
 build_runtime() {
     local abi=$1 gpu=$2 build="$CACHE/build-$1-$2"
     local options=()
@@ -48,20 +50,27 @@ build_runtime() {
     "$CMAKE_BIN" -S "$ROOT/app/src/main/libra-native" -B "$build" -G Ninja \
       "-DCMAKE_MAKE_PROGRAM=$NINJA_BIN" \
       "-DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake" \
-      "-DANDROID_ABI=$abi" -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_shared \
+      "-DANDROID_ABI=$abi" -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static \
       -DCMAKE_BUILD_TYPE=Release "-DENGINE_ENABLE_VULKAN=$gpu" \
       "-DAUDIOCPP_SOURCE_DIR=$SOURCE" "${options[@]}" || return 1
     "$CMAKE_BIN" --build "$build" --target tuturium_libra --parallel "${TUTURIUM_LIBRA_JOBS:-4}" || return 1
     mkdir -p "$OUT/$abi"
     test -s "$build/libtuturium_libra.so" || return 1
+    local elf_tool dependencies
+    elf_tool=$(find "$NDK/toolchains/llvm/prebuilt" -type f -name llvm-readelf -perm -u+x -print -quit)
+    [[ -n "$elf_tool" ]] || { echo "NDK llvm-readelf unavailable" >&2; return 1; }
+    dependencies=$("$elf_tool" -d "$build/libtuturium_libra.so") || return 1
+    if grep -q 'libc++_shared\.so' <<< "$dependencies"; then
+        echo "Libra must not require unbundled libc++_shared.so" >&2; return 1
+    fi
     cp "$build/libtuturium_libra.so" "$OUT/$abi/libtuturium_libra.so"
 }
 
-# Vulkan is attempted on arm64 when the NDK has a shader compiler. CPU remains
+# Vulkan is opt-in on arm64 when the NDK has a shader compiler. CPU remains
 # a deterministic fallback; release logs explicitly record the backend compiled.
 GLSLC=$(find "$NDK/shader-tools" -name glslc -type f -perm -u+x -print -quit 2>/dev/null || true)
 for ABI in ${TUTURIUM_LIBRA_ABIS:-arm64-v8a x86_64}; do
-    if [[ "$ABI" == arm64-v8a && "${TUTURIUM_LIBRA_GPU:-1}" == 1 && -n "$GLSLC" ]]; then
+    if [[ "$ABI" == arm64-v8a && "${TUTURIUM_LIBRA_GPU:-0}" == 1 && -n "$GLSLC" ]]; then
         if build_runtime "$ABI" ON; then
             echo "Libra $ABI: compiled Vulkan + CPU."
             continue

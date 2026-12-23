@@ -23,6 +23,7 @@ class OfflineVoiceRuntimeTest {
     fun libraIndonesianVoiceProducesAudioAndCache() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("libraVoiceSmoke") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
+        assertTrue("Libra native loader must succeed before downloading the weights", LibraNative.isAvailable)
         val pack = OfflineCatalog.model(OfflineCatalog.LIBRA)
         OfflineModelStore.install(context, pack) {}
         val wav = File.createTempFile("libra-test", ".wav", context.cacheDir)
