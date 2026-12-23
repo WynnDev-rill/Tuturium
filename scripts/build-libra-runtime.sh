@@ -57,8 +57,8 @@ build_runtime() {
     mkdir -p "$OUT/$abi"
     test -s "$build/libtuturium_libra.so" || return 1
     local elf_tool dependencies
-    elf_tool=$(find "$NDK/toolchains/llvm/prebuilt" -type f -name llvm-readelf -perm -u+x -print -quit)
-    [[ -n "$elf_tool" ]] || { echo "NDK llvm-readelf unavailable" >&2; return 1; }
+    elf_tool=$(command -v readelf || find -L "$NDK/toolchains/llvm/prebuilt" -type f -name llvm-readelf -perm -u+x -print -quit)
+    [[ -n "$elf_tool" ]] || { echo "ELF inspection tool unavailable" >&2; return 1; }
     dependencies=$("$elf_tool" -d "$build/libtuturium_libra.so") || return 1
     if grep -q 'libc++_shared\.so' <<< "$dependencies"; then
         echo "Libra must not require unbundled libc++_shared.so" >&2; return 1
