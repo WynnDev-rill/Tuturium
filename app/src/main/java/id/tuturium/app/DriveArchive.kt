@@ -30,7 +30,7 @@ internal class DriveArchive(private val context: Context) {
         val marksRevision: Long
     )
 
-    fun export(destination: File) = synchronized(library) {
+    fun export(destination: File, local: Boolean = false) = synchronized(library) {
         val active = library.books()
         val deleted = library.trashed()
         val deletedIds = deleted.mapTo(HashSet()) { it.id }
@@ -39,6 +39,7 @@ internal class DriveArchive(private val context: Context) {
             .put("tombstones", JSONArray(library.tombstones()))
             .put("books", JSONArray())
             .put("preferences", JSONObject())
+        if (local) index.put("localVersion", 1)
         val items = index.getJSONArray("books")
         var coverBytes = 0L
         var coverEntries = 0
@@ -60,6 +61,7 @@ internal class DriveArchive(private val context: Context) {
                         put(JSONObject().put("position", mark.index).put("excerpt", mark.excerpt))
                     }
                 })
+            if (local) item.put("pdfBytes", library.originalPdf(book.id)?.length() ?: -1L)
             BookCovers.snapshot(context, book.id)?.let { cover ->
                 index.put("schema", 2)
                 item.put("coverRevision", cover.revision).put("coverRemoved", cover.jpeg == null)
@@ -71,7 +73,7 @@ internal class DriveArchive(private val context: Context) {
             items.put(item)
         }
         val prefObject = index.getJSONObject("preferences")
-        preferences.forEach { file ->
+        (if (local) preferences + "book_notes" else preferences).forEach { file ->
             val values = JSONObject()
             context.getSharedPreferences(file, Context.MODE_PRIVATE).all.toSortedMap().forEach { (key, value) ->
                 val tag = when (value) {
@@ -91,10 +93,12 @@ internal class DriveArchive(private val context: Context) {
             prefObject.put(file, values)
         }
         val manifest = index.toString().toByteArray(Charsets.UTF_8)
+        if (local) require(manifest.size <= 32 * 1024 * 1024)
         var entryCount = 1 + coverEntries
         var uncompressed = manifest.size.toLong() + coverBytes
         books.forEach { book ->
             entryCount++
+            if (local) require(library.documentBytes(book.id) <= 32L * 1024 * 1024)
             uncompressed += library.documentBytes(book.id)
             library.originalPdf(book.id)?.let {
                 entryCount++
@@ -133,7 +137,12 @@ internal class DriveArchive(private val context: Context) {
 
     /** Validate the complete archive before applying records individually.
      * An interrupted local write can be retried from the same snapshot. */
-    fun restore(archive: File): Int {
+    fun restore(archive: File, local: Boolean = false): Int {
+        // ZipInputStream alone can accept a truncated archive without a central directory.
+        val expectedEntries = if (local) java.util.zip.ZipFile(archive).use {
+            require(it.size() in 1..MAX_ENTRIES)
+            it.size()
+        } else null
         require(archive.isFile && archive.length() <= MAX_ARCHIVE_BYTES) {
             "Arsip Drive tidak ditemukan atau terlalu besar."
         }
@@ -159,6 +168,9 @@ internal class DriveArchive(private val context: Context) {
                             val n = zip.read(buffer)
                             if (n < 0) break
                             entryBytes += n
+                            if (local && entry.name.endsWith(".json")) {
+                                require(entryBytes <= 32L * 1024 * 1024)
+                            }
                             if (entry.name.endsWith(".jpg")) require(entryBytes <= BookCovers.MAX_BYTES) {
                                 "Sampul arsip terlalu besar."
                             }
@@ -170,9 +182,11 @@ internal class DriveArchive(private val context: Context) {
                     zip.closeEntry()
                 }
             }
+            if (local) require(entries == expectedEntries)
             val manifestFile = File(temporary, "manifest.json")
             require(manifestFile.isFile) { "Manifest arsip tidak ditemukan." }
             val root = JSONObject(manifestFile.readText())
+            if (local) require(root.getInt("localVersion") == 1)
             val schema = root.getInt("schema")
             require(schema in 1..2) { "Versi arsip tidak didukung." }
             val records = root.getJSONArray("books")
@@ -218,6 +232,7 @@ internal class DriveArchive(private val context: Context) {
                     Bookmark(item.getInt("position"), item.getString("excerpt"))
                 }
                 val pdf = File(temporary, "$id.pdf").takeIf { it.isFile }
+                if (local) require(value.getLong("pdfBytes") == (pdf?.length() ?: -1L))
                 val coverRevision = if (schema >= 2 && value.has("coverRevision")) {
                     value.getLong("coverRevision").also { require(it in 1..BookCovers.MAX_REVISION) }
                 } else null
@@ -229,18 +244,25 @@ internal class DriveArchive(private val context: Context) {
                 RestoreBook(book, value.optBoolean("deleted"), content, bookmarks, pdf, coverRevision, coverJpeg,
                     value.optLong("marksRevision", 0).coerceAtLeast(0))
             }
-            val pendingPreferences = root.optJSONObject("preferences")?.let(::preparePreferences).orEmpty()
+            val pendingPreferences = root.optJSONObject("preferences")?.let { preparePreferences(it, local) }.orEmpty()
             val erased = idsToErase.toHashSet()
+            val existing = if (local) (library.books() + library.trashed()).mapTo(hashSetOf()) { it.id } else emptySet()
             val restored = books.count {
-                it.book.id !in erased &&
+                it.book.id !in erased && it.book.id !in existing &&
                     library.restoreCloudBook(it.book, it.deleted, it.content, it.bookmarks, it.pdf,
                         it.coverRevision, it.coverJpeg, it.marksRevision)
             }
-            idsToErase.forEach(library::restoreTombstone)
+            if (!local) idsToErase.forEach(library::restoreTombstone)
             pendingPreferences.forEach { (prefs, values) ->
                 val editor = prefs.edit()
                 for ((key, value) in values) {
-                    if (prefs.contains(key)) continue
+                    if (local && key.startsWith("book:") && key.removePrefix("book:") in existing) continue
+                    if (prefs.contains(key)) {
+                        if ((local || key == "names") && value is Set<*> && key in setOf("names", "pinned_folders", "pins", "later")) {
+                            editor.putStringSet(key, prefs.getStringSet(key, null).orEmpty() + value.filterIsInstance<String>())
+                        }
+                        continue
+                    }
                     when (value) {
                         is Boolean -> editor.putBoolean(key, value)
                         is Int -> editor.putInt(key, value)
@@ -258,8 +280,23 @@ internal class DriveArchive(private val context: Context) {
         }
     }
 
-    private fun preparePreferences(saved: JSONObject): List<Pair<SharedPreferences, Map<String, Any>>> =
-        preferences.mapNotNull { file ->
+    private fun validLocalPreference(file: String, key: String, value: Any): Boolean = when (file) {
+        "settings" -> when (key) {
+            "speed", "pitch", "font_size", "tts_volume" -> value is Float && value.isFinite() && value in 0f..200f
+            "reader_bold", "reader_highlight_sentence", "follow" -> value is Boolean
+            "favorite_voices" -> value is Set<*>
+            else -> value is String
+        }
+        "listening_options" -> if (key in setOf("sentencePauseMs", "paragraphPauseMs")) value is Int else value is Boolean
+        "book_notes" -> value is String && value.length <= 3000
+        "listening_stats" -> value is Long
+        "library_actions" -> if (key == "queue") value is String else value is Set<*>
+        "library_folders" -> if (key == "names" || key == "pinned_folders") value is Set<*> else value is String
+        else -> false
+    }
+
+    private fun preparePreferences(saved: JSONObject, local: Boolean): List<Pair<SharedPreferences, Map<String, Any>>> =
+        (if (local) preferences + "book_notes" else preferences).mapNotNull { file ->
             val source = saved.optJSONObject(file) ?: return@mapNotNull null
             val prefs = context.getSharedPreferences(file, Context.MODE_PRIVATE)
             val values = buildMap {
@@ -277,7 +314,7 @@ internal class DriveArchive(private val context: Context) {
                         }
                         else -> continue
                     }
-                    put(key, value)
+                    if (!local || validLocalPreference(file, key, value)) put(key, value)
                 }
             }
             prefs to values

@@ -14,6 +14,44 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class DriveArchiveTest {
+    @Test fun localZipMergesFoldersAndNotesWithoutReplacingExistingProgress() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val library = Library.get(context)
+        val book = library.add("ZIP", "TXT", ReadingDocument(listOf(Section("Bab", "Satu dua tiga empat."))))
+        val file = File.createTempFile("local-test-", ".zip", context.cacheDir)
+        val archive = DriveArchive(context)
+        val original = "ZIP-${book.id}"
+        val other = "Local-${book.id}"
+        try {
+            assertTrue(FolderStore.add(context, original))
+            FolderStore.assign(context, book.id, original)
+            assertTrue(library.saveNote(book.id, 0, "Catatan"))
+            library.position(book.id, 0, 2)
+            archive.export(file, local = true)
+            FolderStore.remove(context, original)
+            assertTrue(FolderStore.add(context, other))
+            context.getSharedPreferences("book_notes", 0).edit().remove("${book.id}:0").commit()
+            library.writableDatabase.delete("books", "id = ?", arrayOf(book.id))
+            archive.restore(file, local = true)
+            assertEquals(original, FolderStore.folderOf(context, book.id))
+            assertTrue(other in FolderStore.names(context))
+            assertEquals("Catatan", library.note(book.id, 0))
+            assertEquals(2, library.book(book.id)?.wordOffset)
+            library.position(book.id, 0, 3)
+            archive.restore(file, local = true)
+            assertEquals(3, library.book(book.id)?.wordOffset)
+            java.io.RandomAccessFile(file, "rw").use { it.setLength(file.length() / 2) }
+            assertTrue(runCatching { archive.restore(file, local = true) }.isFailure)
+            assertEquals(3, library.book(book.id)?.wordOffset)
+        } finally {
+            file.delete()
+            FolderStore.remove(context, original)
+            FolderStore.remove(context, other)
+            library.delete(book.id)
+            library.deletePermanently(book.id)
+        }
+    }
+
     @Test fun exportsAndRestoresBooksAndBookmarks() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val library = Library.get(context)

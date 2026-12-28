@@ -463,6 +463,64 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
 
     private var refreshJob: Job? = null
     private var wordCountsChecked = false
+    internal var zipBusy by mutableStateOf(false)
+        private set
+    internal var zipStatus by mutableStateOf("")
+        private set
+
+    internal fun transferZip(uri: Uri, restore: Boolean) {
+        if (zipBusy) return
+        if (TuturiumCloud.state.value.busy || savingBookId != null) {
+            zipStatus = "Tunggu sampai sinkronisasi atau penyimpanan buku selesai."
+            return
+        }
+        zipBusy = true
+        zipStatus = if (restore) "Memeriksa dan memulihkan ZIP…" else "Menyiapkan cadangan ZIP…"
+        viewModelScope.launch {
+            try {
+                zipStatus = withContext(Dispatchers.IO) {
+                    val temp = File.createTempFile("local-backup-", ".zip", app.cacheDir)
+                    try {
+                        val archive = DriveArchive(app)
+                        if (restore) {
+                            requireNotNull(app.contentResolver.openInputStream(uri)).use { input ->
+                                temp.outputStream().buffered().use { output ->
+                                    val buffer = ByteArray(65536)
+                                    var total = 0L
+                                    while (true) {
+                                        val read = input.read(buffer)
+                                        if (read < 0) break
+                                        total += read
+                                        require(total <= DriveArchive.MAX_ARCHIVE_BYTES)
+                                        output.write(buffer, 0, read)
+                                    }
+                                }
+                            }
+                            val added = archive.restore(temp, local = true)
+                            "Selesai. $added buku ditambahkan. Buku yang sudah ada dilewati."
+                        } else {
+                            archive.export(temp, local = true)
+                            requireNotNull(app.contentResolver.openOutputStream(uri, "wt")).use { output ->
+                                temp.inputStream().use { check(it.copyTo(output, 65536) == temp.length()) }
+                            }
+                            "Cadangan tersimpan · ${humanSize(temp.length())}"
+                        }
+                    } finally {
+                        temp.delete()
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                zipStatus = if (restore) "Pemulihan belum selesai. Periksa ZIP Tuturium dan ruang kosong, lalu coba lagi."
+                    else "Cadangan gagal. Periksa ruang kosong dan batas 1 GiB. Jangan gunakan ZIP ini."
+            } finally {
+                zipBusy = false
+                if (restore) reloadCloudSnapshot(minOf(0, cloudRestoreRevision) - 1)
+            }
+        }
+    }
+
 
     fun refresh() {
         refreshJob?.cancel()

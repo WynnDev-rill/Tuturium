@@ -122,7 +122,7 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
     val visible = remember(model.books, search, filter, folder, sort, revision, savingId) {
         sortBooks(model.books.filter { book ->
             isInLibraryFolder(FolderStore.folderOf(context, book.id), folder) &&
-            (book.id == savingId || (matchesLibraryFilter(book, filter, BookActions.later(context, book.id)) &&
+            ((book.id == savingId && search.isBlank()) || (matchesLibraryFilter(book, filter, BookActions.later(context, book.id)) &&
                 book.title.contains(search.trim(), ignoreCase = true)))
         }, sort).sortedWith(compareByDescending<Book> { BookActions.pinned(context, it.id) })
     }
@@ -178,7 +178,7 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
                             modifier = Modifier.weight(1f).focusRequester(focus),
                             decorationBox = { input ->
                                 Box {
-                                    if (search.isBlank()) Text("Cari", color = Secondary,
+                                    if (search.isBlank()) Text(if (folder == null) "Cari" else "Cari di folder ini", color = Secondary,
                                         style = MaterialTheme.typography.titleLarge)
                                     input()
                                 }
@@ -214,9 +214,9 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
                             IconButton(onClick = { folderDraft = ""; folderEditor = true }) {
                                 Icon(Icons.Rounded.CreateNewFolder, "Buat folder")
                             }
-                            IconButton(onClick = { searching = true }) {
-                                Icon(Icons.Rounded.Search, "Cari dokumen")
-                            }
+                        }
+                        IconButton(onClick = { searching = true }) {
+                            Icon(Icons.Rounded.Search, if (folder == null) "Cari dokumen" else "Cari di folder")
                         }
                         Box {
                             IconButton(onClick = { menu = true }) {
@@ -334,7 +334,7 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
             if (filter in listOf("Buku", "Folder")) {
                 items(shownFolders, key = { "folder:$it" }) { name ->
                     Row(Modifier.fillMaxWidth().height(82.dp)
-                        .clickable { onFolderChanged(name); filter = "Buku" },
+                        .clickable { searching = false; search = ""; keyboard?.hide(); onFolderChanged(name); filter = "Buku" },
                         verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Folder, null, Modifier.size(60.dp), tint = Color(0xFF2F9ED6))
                         Spacer(Modifier.width(12.dp))
@@ -369,7 +369,7 @@ fun LibraryV2(model: TuturiumModel, playback: Playback, onAdd: (String?) -> Unit
                         }, onOptions = { activeFile = it })
                 }
             }
-            if ((filter == "Folder" && shownFolders.isEmpty()) ||
+            if ((filter == "Folder" && shownFolders.isEmpty() && (folder == null || visible.isEmpty())) ||
                 (filter != "Folder" && visible.isEmpty() &&
                     (filter != "Buku" || shownFolders.isEmpty()))) item {
                 Column(Modifier.fillMaxWidth().padding(top = 65.dp),
