@@ -14,7 +14,8 @@ import java.io.RandomAccessFile
  * All methods block and must run on Dispatchers.IO, not the UI thread. */
 internal interface DriveBackupTransport {
     fun findArchive(name: String = DriveAppDataClient.FILE_NAME): DriveAppDataClient.RemoteFile?
-    fun download(remote: DriveAppDataClient.RemoteFile, destination: File, maxBytes: Long = DriveArchive.MAX_ARCHIVE_BYTES)
+    fun download(remote: DriveAppDataClient.RemoteFile, destination: File, maxBytes: Long = Long.MAX_VALUE)
+    fun availableBytes(): Long? = null
     fun upload(source: File, existing: DriveAppDataClient.RemoteFile?, name: String = DriveAppDataClient.FILE_NAME,
         mime: String = "application/zip", onBytes: (Long) -> Unit = {}): DriveAppDataClient.RemoteFile
 }
@@ -47,7 +48,15 @@ internal class DriveAppDataClient(private val token: String, private val require
         return null
     }
 
+    override fun availableBytes(): Long? =
+        remainingDriveBytes(json("$API/about?fields=storageQuota(limit,usage)").optJSONObject("storageQuota"))
+
     override fun download(remote: RemoteFile, destination: File, maxBytes: Long) {
+        require(maxBytes > 0L && remote.bytes >= 0L)
+        val expected = remote.bytes.takeIf { it > 0L }
+        if (expected != null && expected > maxBytes) throw CloudAccessException("Berkas cadangan Drive melebihi ukuran yang diharapkan.")
+        if (expected != null) destination.parentFile?.let { DriveArchive.checkSpace(it, expected) }
+        val bound = expected ?: maxBytes
         val conn = connection("$API/files/${remote.id}?alt=media", "GET")
         try {
             checkResponse(conn)
@@ -59,12 +68,13 @@ internal class DriveAppDataClient(private val token: String, private val require
                         requireNetwork()
                         val read = input.read(buffer)
                         if (read < 0) break
-                        bytes += read
-                        if (bytes > maxBytes) throw CloudAccessException("Arsip Drive terlalu besar.")
+                        bytes = Math.addExact(bytes, read.toLong())
+                        if (bytes > bound) throw CloudAccessException("Ukuran berkas cadangan Drive tidak cocok.")
                         out.write(buffer, 0, read)
                     }
                 }
             }
+            if (expected != null && destination.length() != expected) throw IOException("Berkas Drive tidak lengkap.")
             if (remote.md5 != null && remote.md5 != checksum(destination))
                 throw IOException("Checksum arsip Google Drive tidak cocok.")
         } finally {
@@ -186,9 +196,21 @@ internal class DriveAppDataClient(private val token: String, private val require
         if (status !in 200..299) {
             // Never log OAuth tokens or raw HTTP response bodies.
             Log.w("TuturiumCloud", "Drive API returned HTTP $status")
+            val reason = if (status == 403 || status == 429) runCatching {
+                conn.errorStream?.bufferedReader()?.use { reader ->
+                    val buffer = CharArray(8192)
+                    val size = reader.read(buffer)
+                    if (size > 0) JSONObject(String(buffer, 0, size)).optJSONObject("error")
+                        ?.optJSONArray("errors")?.optJSONObject(0)?.optString("reason") else null
+                }
+            }.getOrNull() else null
             throw DriveHttpException(status, when (status) {
                 401 -> "Akses Google Drive kedaluwarsa. Hubungkan kembali akun."
-                403 -> "Izin Google Drive ditolak. Izinkan penyimpanan aplikasi."
+                403 -> when (reason) {
+                    "storageQuotaExceeded" -> "Penyimpanan Google Drive penuh. Kosongkan ruang lalu coba lagi."
+                    "rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded" -> "Batas layanan Google Drive tercapai. Coba lagi nanti."
+                    else -> "Izin Google Drive ditolak. Izinkan penyimpanan aplikasi."
+                }
                 429, 500, 502, 503, 504 -> "Google Drive sedang sibuk. Coba lagi."
                 else -> "Google Drive gagal (HTTP $status)."
             })
@@ -223,4 +245,18 @@ internal fun nextDriveUploadOffset(range: String?, offset: Long, end: Long): Lon
         throw CloudAccessException("Drive mengembalikan posisi unggahan yang tidak valid.")
     }
     return confirmed + 1
+}
+
+/** Drive reports int64 quantities as decimal strings. Missing limit means no reported cap. */
+internal fun remainingDriveBytes(quota: JSONObject?): Long? {
+    val limit = quota?.optString("limit")?.toLongOrNull()?.takeIf { it >= 0 } ?: return null
+    val usage = quota.optString("usage").toLongOrNull()?.takeIf { it >= 0 } ?: return null
+    return (limit - usage).coerceAtLeast(0)
+}
+
+internal fun requireDriveSpace(available: Long?, additional: Long) {
+    require(additional >= 0)
+    if (available != null && additional > available) {
+        throw CloudAccessException("Ruang Google Drive tidak cukup untuk cadangan baru. Kosongkan ruang lalu coba lagi.")
+    }
 }

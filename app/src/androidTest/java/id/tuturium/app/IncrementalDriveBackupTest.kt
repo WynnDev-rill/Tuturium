@@ -92,10 +92,41 @@ class IncrementalDriveBackupTest {
         }
     }
 
+    @Test fun quotaFailureKeepsPreviousIndexAndRetryPublishes() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val library = Library.get(context)
+        val fake = MemoryDrive()
+        val archive = IncrementalDriveArchive(context, fake)
+        val first = library.add("Uji kuota awal", "TXT",
+            ReadingDocument(listOf(Section("Bab", "Cadangan pertama."))))
+        var second: Book? = null
+        try {
+            val result = archive.sync(null, null, true) {}
+            val previous = fake.findArchive(IncrementalDriveArchive.INDEX)
+            second = library.add("Uji kuota baru", "TXT",
+                ReadingDocument(listOf(Section("Bab", "Isi unik ${UUID.randomUUID()}."))))
+            fake.sent.clear()
+            fake.remaining = 0L
+            assertThrows(CloudAccessException::class.java) { archive.sync(result.digest, null, true) {} }
+            assertTrue(fake.sent.isEmpty())
+            assertEquals(previous, fake.findArchive(IncrementalDriveArchive.INDEX))
+            fake.remaining = Long.MAX_VALUE
+            assertTrue(archive.sync(result.digest, null, true) {}.wrote)
+            assertNotEquals(previous, fake.findArchive(IncrementalDriveArchive.INDEX))
+        } finally {
+            (listOf(first) + listOfNotNull(second)).forEach {
+                library.delete(it.id)
+                library.deletePermanently(it.id)
+            }
+        }
+    }
+
     private class MemoryDrive : DriveBackupTransport {
         private data class Stored(val remote: DriveAppDataClient.RemoteFile, val data: ByteArray)
         private val files = mutableMapOf<String, Stored>()
         val sent = mutableListOf<String>()
+        var remaining: Long? = null
+        override fun availableBytes() = remaining
         override fun findArchive(name: String) = files[name]?.remote
         override fun upload(source: File, existing: DriveAppDataClient.RemoteFile?, name: String,
             mime: String, onBytes: (Long) -> Unit): DriveAppDataClient.RemoteFile {

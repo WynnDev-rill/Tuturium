@@ -29,6 +29,8 @@ internal fun googleAccessMessage(error: Exception, drive: Boolean): String {
         is GetCredentialCancellationException -> "Pemilihan akun Google dibatalkan."
         is NoCredentialException -> "Pilih atau tambahkan akun Google melalui setelan Android, lalu coba lagi."
         is GetCredentialProviderConfigurationException -> "Layanan login Google belum tersedia. Perbarui Google Play Services."
+        is CloudAccessException -> error.message ?: "Cadangan Google Drive gagal."
+        is DriveArchive.Companion.SpaceRequired -> "Ruang penyimpanan perangkat tidak cukup untuk menyiapkan atau memulihkan cadangan."
         is IOException -> "Koneksi ke Google gagal. Coba lagi saat online."
         is ApiException -> when (error.statusCode) {
             7 -> "Koneksi ke Google gagal. Coba lagi saat online."

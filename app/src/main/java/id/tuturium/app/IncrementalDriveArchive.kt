@@ -4,10 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.security.DigestOutputStream
-import java.security.MessageDigest
 import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /** Immutable content objects are shared even when two independent books contain identical bytes.
@@ -38,18 +35,19 @@ internal class IncrementalDriveArchive(private val context: Context, private val
                     val local = pack(work, "before")
                     val localBySha = local.assets.associateBy { it.hash }
                     val downloaded = mutableMapOf<String, File>()
-                    val restoreFile = File(work, "restore.zip")
-                    writeRestore(restoreFile, remoteIndex) { asset ->
-                        localBySha[asset.sha]?.file ?: downloaded.getOrPut(asset.sha) {
+                    val staged = remoteIndex.assets.associate { asset ->
+                        val file = localBySha[asset.sha]?.file ?: downloaded.getOrPut(asset.sha) {
                             File(work, asset.sha).also {
-                                api.download(DriveAppDataClient.RemoteFile(asset.id, asset.md5), it, asset.length)
+                                DriveArchive.checkSpace(work, asset.length)
+                                api.download(DriveAppDataClient.RemoteFile(asset.id, asset.md5, asset.length), it, asset.length)
                                 require(it.length() == asset.length &&
                                     DriveAppDataClient.checksum(it, "SHA-256") == asset.sha) { "Isi cadangan Drive tidak cocok." }
                             }
                         }
+                        require(file.length() == asset.length)
+                        asset.path to file
                     }
-                    archive.restore(restoreFile)
-                    restoreFile.delete()
+                    archive.restoreCloudSnapshot(remoteIndex.manifest, staged)
                     File(work, "before").deleteRecursively()
                     downloaded.values.forEach { it.delete() }
                     restored = true
@@ -83,7 +81,20 @@ internal class IncrementalDriveArchive(private val context: Context, private val
                     null
                 }
             }
-            val total = pending.sumOf { (asset, _, _) -> asset.file.length() }
+            val total = pending.fold(0L) { bytes, (asset, _, _) -> Math.addExact(bytes, asset.file.length()) }
+            if (total > 0L) {
+                val candidates = pending.associate { (value, _, md5) ->
+                    value.hash to Asset(value.path, value.hash, md5, value.file.length(), "pending")
+                }
+                val preview = Index(local.manifest, local.assets.map {
+                    (known[it.hash] ?: candidates.getValue(it.hash)).copy(path = it.path)
+                })
+                val probe = File(work, "preview.index")
+                writeIndex(probe, preview)
+                readIndex(probe)
+                probe.delete()
+                requireDriveSpace(api.availableBytes(), total)
+            }
             var sent = 0L
             if (total > 0) onProgress(0, total)
             pending.forEach { (value, name, md5) ->
@@ -104,6 +115,7 @@ internal class IncrementalDriveArchive(private val context: Context, private val
             if (remote?.md5 != digest) {
                 val latest = api.findArchive(INDEX)
                 if (latest != remote) throw CloudAccessException("Cadangan berubah di perangkat lain. Coba cadangkan lagi.")
+                requireDriveSpace(api.availableBytes(), (newIndex.length() - (remote?.bytes ?: 0L)).coerceAtLeast(0))
                 if (total > 0) onProgress(0, 0) else onProgress(0, newIndex.length())
                 require(api.upload(newIndex, remote, INDEX, "application/json") {
                     if (total == 0L) onProgress(it, newIndex.length())
@@ -119,29 +131,15 @@ internal class IncrementalDriveArchive(private val context: Context, private val
     }
 
     private fun pack(work: File, name: String): Packed {
-        val zip = File(work, "$name.zip")
-        archive.export(zip)
-        val dir = File(work, name).apply { mkdir() }
-        val entries = mutableListOf<LocalAsset>()
-        var manifest: JSONObject? = null
-        try {
-            ZipInputStream(zip.inputStream().buffered()).use { input ->
-                while (true) {
-                    val entry = input.nextEntry ?: break
-                    if (entry.name == "manifest.json") {
-                        manifest = JSONObject(input.readBytes().toString(Charsets.UTF_8))
-                    } else {
-                        require(PATH.matches(entry.name))
-                        val output = File(dir, entry.name.substringAfterLast('/'))
-                        val digest = MessageDigest.getInstance("SHA-256")
-                        DigestOutputStream(output.outputStream().buffered(), digest).use { input.copyTo(it) }
-                        val hash = digest.digest().joinToString("") { "%02x".format(it) }
-                        entries.add(LocalAsset(entry.name, output, hash))
-                    }
-                }
-            }
-        } finally { zip.delete() }
-        return Packed(checkNotNull(manifest), entries)
+        val dir = File(work, name).apply { check(mkdir()) }
+        archive.stageCloudSnapshot(dir)
+        val manifest = JSONObject(File(dir, "manifest.json").readText())
+        val assets = dir.listFiles().orEmpty().filter { it.name != "manifest.json" }.map { file ->
+            val path = "books/${file.name}"
+            require(PATH.matches(path))
+            LocalAsset(path, file, DriveAppDataClient.checksum(file, "SHA-256"))
+        }
+        return Packed(manifest, assets)
     }
 
     companion object {
@@ -168,17 +166,21 @@ internal class IncrementalDriveArchive(private val context: Context, private val
             val value = JSONObject(file.readText())
             require(value.getInt("schema") == 1)
             val list = value.getJSONArray("assets")
-            require(list.length() <= 10_000)
             val used = mutableSetOf<String>()
             var total = 0L
+            val known = mutableMapOf<String, Asset>()
             val assets = (0 until list.length()).map { i ->
                 val item = list.getJSONObject(i)
                 val entry = Asset(item.getString("path"), item.getString("sha"), item.getString("md5"),
                     item.getLong("bytes"), item.getString("id"))
                 require(PATH.matches(entry.path) && used.add(entry.path) && ID.matches(entry.id) &&
-                    SHA.matches(entry.sha) && MD5.matches(entry.md5) && entry.length in 1..DriveArchive.MAX_ARCHIVE_BYTES)
-                total += entry.length
-                require(total <= DriveArchive.MAX_ARCHIVE_BYTES)
+                    SHA.matches(entry.sha) && MD5.matches(entry.md5) && entry.length > 0)
+                if (entry.path.endsWith(".json")) require(entry.length <= DriveArchive.MAX_JSON_BYTES)
+                if (entry.path.endsWith(".jpg")) require(entry.length <= BookCovers.MAX_BYTES)
+                // Checked Long arithmetic, not a cap on aggregate library size.
+                total = Math.addExact(total, entry.length)
+                val previous = known.putIfAbsent(entry.sha, entry)
+                require(previous == null || (previous.length == entry.length && previous.md5 == entry.md5))
                 entry
             }
             return Index(value.getJSONObject("manifest"), assets)
