@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.OutputStream
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -30,7 +31,20 @@ internal class DriveArchive(private val context: Context) {
         val marksRevision: Long
     )
 
-    fun export(destination: File, local: Boolean = false) = synchronized(library) {
+    fun export(destination: File, local: Boolean = false) {
+        writeArchive(local, {}) {
+            destination.parentFile?.mkdirs()
+            destination.outputStream()
+        }
+        if (!local && destination.length() > MAX_ARCHIVE_BYTES) {
+            throw CloudAccessException("Pustaka melebihi kapasitas arsip Google Drive.")
+        }
+    }
+
+    fun exportLocal(progress: (Int) -> Unit, open: (Long) -> OutputStream) =
+        writeArchive(true, progress, open)
+
+    private fun writeArchive(local: Boolean, progress: (Int) -> Unit, open: (Long) -> OutputStream) = synchronized(library) {
         val active = library.books()
         val deleted = library.trashed()
         val deletedIds = deleted.mapTo(HashSet()) { it.id }
@@ -44,6 +58,7 @@ internal class DriveArchive(private val context: Context) {
         var coverBytes = 0L
         var coverEntries = 0
         books.forEach { book ->
+            if (local) progress(0)
             val item = JSONObject()
                 .put("id", book.id)
                 .put("title", book.title)
@@ -105,45 +120,75 @@ internal class DriveArchive(private val context: Context) {
                 uncompressed += it.length()
             }
         }
-        if (entryCount > MAX_ENTRIES || uncompressed > MAX_ARCHIVE_BYTES) {
+        if (!local && (entryCount > MAX_ENTRIES || uncompressed > MAX_ARCHIVE_BYTES)) {
             throw CloudAccessException("Pustaka melebihi kapasitas arsip Google Drive.")
         }
-        destination.parentFile?.mkdirs()
-        ZipOutputStream(destination.outputStream().buffered()).use { out ->
+        var written = 0L
+        ZipOutputStream(open(uncompressed).buffered(65536)).use { out ->
+            val buffer = ByteArray(65536)
+            fun copy(input: java.io.InputStream) {
+                if (!local) {
+                    input.copyTo(out, 65536)
+                    return
+                }
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    written += n
+                    progress(percent(written, uncompressed, 99))
+                }
+            }
             fun addEntry(path: String, write: () -> Unit) {
                 out.putNextEntry(ZipEntry(path).apply { time = 315_532_800_000L })
                 write()
                 out.closeEntry()
             }
             addEntry("manifest.json") { out.write(manifest) }
+            written += manifest.size
             books.forEach { book ->
                 addEntry("books/${book.id}.json") {
-                    library.openDocumentJson(book.id).use { it.copyTo(out, 65536) }
+                    library.openDocumentJson(book.id).use { copy(it) }
                 }
                 library.originalPdf(book.id)?.let { pdf ->
                     addEntry("books/${book.id}.pdf") {
-                        pdf.inputStream().buffered().use { it.copyTo(out, 65536) }
+                        pdf.inputStream().buffered().use { copy(it) }
                     }
                 }
                 BookCovers.snapshot(context, book.id)?.jpeg?.let { jpeg ->
                     addEntry("books/${book.id}.jpg") { out.write(jpeg) }
+                    written += jpeg.size
                 }
             }
-        }
-        if (destination.length() > MAX_ARCHIVE_BYTES) {
-            throw CloudAccessException("Pustaka melebihi kapasitas arsip Google Drive.")
+            if (local) progress(100)
         }
     }
 
+    private fun percent(done: Long, total: Long, scale: Int) =
+        (done.toDouble() / total.coerceAtLeast(1) * scale).toInt().coerceIn(0, scale)
+
     /** Validate the complete archive before applying records individually.
      * An interrupted local write can be retried from the same snapshot. */
-    fun restore(archive: File, local: Boolean = false): Int {
+    fun restore(archive: File, local: Boolean = false, progress: (Int) -> Unit = {}): Int {
         // ZipInputStream alone can accept a truncated archive without a central directory.
+        var expectedBytes = 0L
+        var largestBookFile = 0L
         val expectedEntries = if (local) java.util.zip.ZipFile(archive).use {
-            require(it.size() in 1..MAX_ENTRIES)
+            require(it.size() > 0)
+            val entries = it.entries()
+            while (entries.hasMoreElements()) {
+                progress(20)
+                val size = entries.nextElement().size
+                require(size >= 0)
+                expectedBytes = Math.addExact(expectedBytes, size)
+                largestBookFile = maxOf(largestBookFile, size)
+            }
+            // Staged files are released per book once their atomic copies are committed.
+            checkSpace(context.cacheDir, Math.addExact(expectedBytes, largestBookFile + BookCovers.MAX_BYTES))
+
             it.size()
         } else null
-        require(archive.isFile && archive.length() <= MAX_ARCHIVE_BYTES) {
+        require(archive.isFile && (local || archive.length() <= MAX_ARCHIVE_BYTES)) {
             "Arsip Drive tidak ditemukan atau terlalu besar."
         }
         val temporary = File(context.cacheDir, "drive-restore-${UUID.randomUUID()}")
@@ -158,7 +203,8 @@ internal class DriveArchive(private val context: Context) {
                         "Nama berkas arsip tidak dikenali."
                     }
                     require(!entry.isDirectory) { "Direktori tidak diizinkan." }
-                    require(++entries <= MAX_ENTRIES) { "Terlalu banyak berkas." }
+                    entries++
+                    require(entries <= (expectedEntries ?: MAX_ENTRIES)) { "Terlalu banyak berkas." }
                     val dst = File(temporary, entry.name.substringAfterLast('/'))
                     require(!dst.exists()) { "Berkas arsip duplikat." }
                     var entryBytes = 0L
@@ -175,14 +221,15 @@ internal class DriveArchive(private val context: Context) {
                                 "Sampul arsip terlalu besar."
                             }
                             uncompressed += n
-                            require(uncompressed <= MAX_ARCHIVE_BYTES) { "Arsip terlalu besar." }
+                            if (local) progress(20 + percent(uncompressed, expectedBytes, 60))
+                            require(uncompressed <= if (local) expectedBytes else MAX_ARCHIVE_BYTES) { "Arsip terlalu besar." }
                             output.write(buffer, 0, n)
                         }
                     }
                     zip.closeEntry()
                 }
             }
-            if (local) require(entries == expectedEntries)
+            if (local) require(entries == expectedEntries && uncompressed == expectedBytes)
             val manifestFile = File(temporary, "manifest.json")
             require(manifestFile.isFile) { "Manifest arsip tidak ditemukan." }
             val root = JSONObject(manifestFile.readText())
@@ -195,9 +242,10 @@ internal class DriveArchive(private val context: Context) {
             val idsToErase = List(deletions.length()) { i ->
                 UUID.fromString(deletions.getString(i)).toString()
             }
-            require(records.length() < MAX_ENTRIES) { "Terlalu banyak buku." }
+            require(records.length() < (expectedEntries ?: MAX_ENTRIES)) { "Terlalu banyak buku." }
             val seen = HashSet<String>()
             val books = List(records.length()) { i ->
+                if (local) progress(80 + percent(i.toLong(), records.length().toLong(), 10))
                 val value = records.getJSONObject(i)
                 val id = UUID.fromString(value.getString("id")).toString()
                 require(seen.add(id)) { "Buku duplikat di manifest." }
@@ -247,10 +295,20 @@ internal class DriveArchive(private val context: Context) {
             val pendingPreferences = root.optJSONObject("preferences")?.let { preparePreferences(it, local) }.orEmpty()
             val erased = idsToErase.toHashSet()
             val existing = if (local) (library.books() + library.trashed()).mapTo(hashSetOf()) { it.id } else emptySet()
+            if (local) progress(90)
+            var processed = 0
             val restored = books.count {
-                it.book.id !in erased && it.book.id !in existing &&
+                val added = it.book.id !in erased && it.book.id !in existing &&
                     library.restoreCloudBook(it.book, it.deleted, it.content, it.bookmarks, it.pdf,
                         it.coverRevision, it.coverJpeg, it.marksRevision)
+                if (local) {
+                    it.content.delete()
+                    it.pdf?.delete()
+                    it.coverJpeg?.delete()
+                    processed++
+                    progress(90 + percent(processed.toLong(), books.size.toLong(), 9))
+                }
+                added
             }
             if (!local) idsToErase.forEach(library::restoreTombstone)
             pendingPreferences.forEach { (prefs, values) ->
@@ -321,6 +379,11 @@ internal class DriveArchive(private val context: Context) {
         }
 
     companion object {
+        class SpaceRequired : java.io.IOException()
+        fun checkSpace(dir: File, bytes: Long) {
+            val available = dir.usableSpace
+            if (available > 0 && available < bytes) throw SpaceRequired()
+        }
         private const val MAX_ENTRIES = 10_002
         internal const val MAX_ARCHIVE_BYTES = 1024L * 1024L * 1024L
     }

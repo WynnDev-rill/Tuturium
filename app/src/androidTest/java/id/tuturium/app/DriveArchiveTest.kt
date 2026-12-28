@@ -32,7 +32,16 @@ class DriveArchiveTest {
             assertTrue(FolderStore.add(context, other))
             context.getSharedPreferences("book_notes", 0).edit().remove("${book.id}:0").commit()
             library.writableDatabase.delete("books", "id = ?", arrayOf(book.id))
-            archive.restore(file, local = true)
+            val stopped = runCatching {
+                archive.restore(file, local = true) { if (it >= 80) throw LocalZipTransfer.Cancelled() }
+            }
+            assertTrue(stopped.exceptionOrNull() is LocalZipTransfer.Cancelled)
+            assertNull(library.book(book.id))
+            assertFalse(original in FolderStore.names(context))
+            val progress = mutableListOf<Int>()
+            archive.restore(file, local = true) { progress.add(it) }
+            assertTrue(progress.zipWithNext().all { (a, b) -> a <= b })
+            assertTrue(90 in progress)
             assertEquals(original, FolderStore.folderOf(context, book.id))
             assertTrue(other in FolderStore.names(context))
             assertEquals("Catatan", library.note(book.id, 0))

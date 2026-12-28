@@ -170,7 +170,17 @@ private fun LocalBackup(model: TuturiumModel, enabled: Boolean) {
                 supportingContent = { Text("Tambahkan buku tanpa menimpa progres yang ada.") },
                 leadingContent = { Icon(Icons.Rounded.FileUpload, null) }, colors = colors,
                 modifier = Modifier.clickable(enabled = ready) { confirmRestore = true })
-            if (model.zipBusy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp))
+            if (model.zipBusy) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val percent = model.zipPercent
+                    if (percent < 0) LinearProgressIndicator(Modifier.weight(1f))
+                    else {
+                        LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.weight(1f))
+                        Text("$percent%", Modifier.padding(start = 12.dp), style = MaterialTheme.typography.labelLarge)
+                    }
+                    if (model.zipCanCancel) TextButton(onClick = model::cancelZip) { Text("Batal") }
+                }
+            }
             if (model.zipStatus.isNotEmpty() || !ready) Text(
                 if (!ready && !model.zipBusy) "Tunggu proses lain selesai." else model.zipStatus,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),

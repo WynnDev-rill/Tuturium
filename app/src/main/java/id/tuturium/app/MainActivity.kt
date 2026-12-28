@@ -468,6 +468,17 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
     internal var zipStatus by mutableStateOf("")
         private set
 
+    internal var zipPercent by mutableIntStateOf(0)
+        private set
+    internal var zipCanCancel by mutableStateOf(false)
+        private set
+    private var zipTransfer: LocalZipTransfer? = null
+
+    internal fun cancelZip() {
+        zipTransfer?.cancel()
+        zipCanCancel = false
+    }
+
     internal fun transferZip(uri: Uri, restore: Boolean) {
         if (zipBusy) return
         if (TuturiumCloud.state.value.busy || savingBookId != null) {
@@ -475,52 +486,45 @@ class TuturiumModel(private val app: Application) : AndroidViewModel(app) {
             return
         }
         zipBusy = true
-        zipStatus = if (restore) "Memeriksa dan memulihkan ZIP…" else "Menyiapkan cadangan ZIP…"
+        zipCanCancel = true
+        zipPercent = 0
+        zipStatus = if (restore) "Memeriksa ZIP…" else "Membuat cadangan…"
+        val transfer = LocalZipTransfer(app) { percent, canCancel ->
+            zipPercent = percent
+            zipCanCancel = canCancel
+            if (!canCancel) zipStatus = if (restore) "Menyimpan ke perpustakaan…" else "Menyelesaikan ZIP…"
+        }
+        zipTransfer = transfer
         viewModelScope.launch {
             try {
                 zipStatus = withContext(Dispatchers.IO) {
-                    val temp = File.createTempFile("local-backup-", ".zip", app.cacheDir)
-                    try {
-                        val archive = DriveArchive(app)
-                        if (restore) {
-                            requireNotNull(app.contentResolver.openInputStream(uri)).use { input ->
-                                temp.outputStream().buffered().use { output ->
-                                    val buffer = ByteArray(65536)
-                                    var total = 0L
-                                    while (true) {
-                                        val read = input.read(buffer)
-                                        if (read < 0) break
-                                        total += read
-                                        require(total <= DriveArchive.MAX_ARCHIVE_BYTES)
-                                        output.write(buffer, 0, read)
-                                    }
-                                }
-                            }
-                            val added = archive.restore(temp, local = true)
-                            "Selesai. $added buku ditambahkan. Buku yang sudah ada dilewati."
-                        } else {
-                            archive.export(temp, local = true)
-                            requireNotNull(app.contentResolver.openOutputStream(uri, "wt")).use { output ->
-                                temp.inputStream().use { check(it.copyTo(output, 65536) == temp.length()) }
-                            }
-                            "Cadangan tersimpan · ${humanSize(temp.length())}"
-                        }
-                    } finally {
-                        temp.delete()
+                    if (restore) {
+                        val added = transfer.restore(uri)
+                        "Selesai. $added buku ditambahkan. Buku yang sudah ada dilewati."
+                    } else {
+                        transfer.save(uri)
+                        "Cadangan ZIP tersimpan."
                     }
                 }
+                zipPercent = 100
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: LocalZipTransfer.Cancelled) {
+                zipStatus = if (restore) "Pemulihan dibatalkan." else "Pencadangan dibatalkan."
+            } catch (_: DriveArchive.Companion.SpaceRequired) {
+                zipStatus = if (restore) "Ruang internal tidak cukup untuk membuka dan memulihkan ZIP."
+                    else "Ruang tujuan kurang dari perkiraan ukuran data. Pilih lokasi lain."
             } catch (_: Exception) {
                 zipStatus = if (restore) "Pemulihan belum selesai. Periksa ZIP Tuturium dan ruang kosong, lalu coba lagi."
-                    else "Cadangan gagal. Periksa ruang kosong dan batas 1 GiB. Jangan gunakan ZIP ini."
+                    else "Cadangan gagal. Periksa lokasi dan ruang kosong. Jangan gunakan ZIP yang belum selesai."
             } finally {
+                zipTransfer = null
                 zipBusy = false
-                if (restore) reloadCloudSnapshot(minOf(0, cloudRestoreRevision) - 1)
+                zipCanCancel = false
+                if (restore && zipPercent >= 90) reloadCloudSnapshot(minOf(0, cloudRestoreRevision) - 1)
             }
         }
     }
-
 
     fun refresh() {
         refreshJob?.cancel()
