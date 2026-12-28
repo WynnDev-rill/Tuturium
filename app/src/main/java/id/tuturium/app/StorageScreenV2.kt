@@ -158,7 +158,7 @@ private fun LocalBackup(model: TuturiumModel, enabled: Boolean) {
         shape = RoundedCornerShape(22.dp), color = Color(0xFF202020)) {
         Column(Modifier.padding(vertical = 8.dp)) {
             val colors = ListItemDefaults.colors(containerColor = Color.Transparent,
-                supportingTextColor = Color.LightGray, leadingIconColor = Color(0xFF29BC89))
+                leadingIconColor = Color(0xFF29BC89))
             ListItem(headlineContent = { Text("Simpan cadangan ZIP") },
                 supportingContent = { Text("Buku, progres, catatan, markah, sampul, folder, statistik dan pengaturan. ZIP tidak dienkripsi.") },
                 leadingContent = { Icon(Icons.Rounded.FileDownload, null) }, colors = colors,
