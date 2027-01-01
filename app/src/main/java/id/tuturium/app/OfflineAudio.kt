@@ -13,6 +13,8 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -27,6 +29,17 @@ internal data class OfflinePass(
 internal class SupertonicBuffer(private val accelerated: Boolean = false, private val libra: Boolean = false) {
     private var inferenceRatio = 0.0
     private var measuredSteps = 8
+    private var libraRecoveries = 0
+
+    fun underrun() {
+        if (libra) libraRecoveries = (libraRecoveries + 1).coerceAtMost(3)
+    }
+
+    // Stream only when waiting for a full WAV would risk draining the playlist.
+    // In steady state larger items reduce Media3 transitions and decoder overhead.
+    fun needsChunks(rate: Float, remainingMs: Long, filling: Boolean): Boolean =
+        libra && (filling || remainingMs < rate * 8_000)
+
     private var firstReadyAt = -1L
     private var previousSteps = 8
     private val adaptiveVoice = AdaptiveVoice()
@@ -45,7 +58,7 @@ internal class SupertonicBuffer(private val accelerated: Boolean = false, privat
         if (firstReadyAt < 0) firstReadyAt = nowMs
         if (cacheHit) return
         val sample = elapsedMs.toDouble() / durationMs.coerceAtLeast(1L)
-        val expected = estimate(steps)
+        val expected = if (libra) inferenceRatio else estimate(steps)
         inferenceRatio = if (expected == 0.0) sample else expected * 0.70 + sample * 0.30
         measuredSteps = steps
     }
@@ -77,15 +90,15 @@ internal class SupertonicBuffer(private val accelerated: Boolean = false, privat
         if (count == 0) return false
         val demand = inferenceRatio * playbackRate
         if (libra) {
-            // An under-speed generator cannot sustain 3x indefinitely. Build a larger runway,
-            // but never hide a stall by altering the voice, style or requested speed.
-            val reserveSeconds = when {
-                demand >= 1.0 -> 24
-                playbackRate >= 2f -> 12
-                else -> 5
+            // Keep the selected speed and BF16 weights. Spend less time waiting
+            // when the generator is faster than playback or a cache hit is available.
+            val reserveMs = when {
+                demand >= 1.0 -> if (playbackRate >= 2f) 12_000 else 6_000
+                demand >= 0.85 -> 6_000
+                demand >= 0.60 -> 3_000
+                else -> 1_500
             }
-            return endOfInput || bufferedMs >= playbackRate * reserveSeconds * 1000 ||
-                count >= 384
+            return endOfInput || bufferedMs >= playbackRate * reserveMs || count >= 384
         }
         val targetSeconds = when {
             demand >= 1.12 -> 12
@@ -121,7 +134,12 @@ internal class SupertonicBuffer(private val accelerated: Boolean = false, privat
 
     fun recoveryReady(playbackRate: Float, bufferedMs: Long, count: Int, finished: Boolean): Boolean {
         val reserve = if (libra) {
-            if (inferenceRatio * playbackRate >= 0.9) 20_000 else 10_000
+            val base = when {
+                inferenceRatio * playbackRate >= 0.9 -> 12_000
+                inferenceRatio * playbackRate >= 0.6 -> 6_000
+                else -> 3_000
+            }
+            base + libraRecoveries * 4_000
         } else if (inferenceRatio * playbackRate >= 0.9) 12_000 else 6_000
         return count > 0 && (finished || bufferedMs >= playbackRate * reserve || count >= if (libra) 384 else 10)
     }
@@ -246,10 +264,19 @@ internal class OfflineAudio(
         setVolume(volume)
         attachEnhancer(engine.audioSessionId)
 
+        // A streamed passage can span multiple WAVs, including across a queue
+        // underrun. Only the final piece commits reading pace and word counts.
+        var audiblePass: OfflinePass? = null
+        var spokenMs = 0L
         fun finishPass() {
             val previous = active ?: return
             active = null
-            onSpoken(previous.pass, previous.audio.durationMs)
+            spokenMs += previous.audio.durationMs
+            if (previous.audio.isFinal) {
+                audiblePass = null
+                onSpoken(previous.pass, spokenMs)
+                spokenMs = 0L
+            }
         }
 
         fun fail(error: Throwable) {
@@ -269,7 +296,10 @@ internal class OfflineAudio(
             if (next === active) return
             finishPass()
             active = next
-            onPass(next.pass)
+            if (audiblePass !== next.pass) {
+                audiblePass = next.pass
+                onPass(next.pass)
+            }
         }
 
         engine.addListener(object : Player.Listener {
@@ -291,6 +321,7 @@ internal class OfflineAudio(
                         return
                     }
                     if (!recovering) {
+                        buffer.underrun()
                         recovering = true
                         engine.pause()
                     }
@@ -410,6 +441,22 @@ internal class OfflineAudio(
                     metrics.accelerated = accelerated
                     val initial = passages.iterator()
                     var clipNumber = 0L
+                    fun enqueue(pass: OfflinePass, file: File, audio: SynthesizedAudio) {
+                        val id = (clipNumber++).toString()
+                        clips[id] = Clip(id, pass, file, audio)
+                        queuedMs += audio.durationMs
+                        if (engine.playbackState == Player.STATE_ENDED && !recovering) {
+                            finishPass()
+                            buffer.underrun()
+                            recovering = true
+                            engine.pause()
+                        }
+                        if (recovering && recoveryStart == null) recoveryStart = id
+                        val item = MediaItem.Builder().setMediaId(id).setUri(android.net.Uri.fromFile(file))
+                        if (audio.opus) item.setMimeType("audio/ogg")
+                        engine.addMediaItem(item.build())
+                        prepareWhenBuffered()
+                    }
                     var previousSpeech: String? = null
                     while (true) {
                         while (true) {
@@ -445,7 +492,7 @@ internal class OfflineAudio(
                                     "audioQueueWaitMs=$waited")
                             }
                         }
-                        val id = (clipNumber++).toString()
+                        var handedOff = false
                         val file = File.createTempFile("offline-voice-", ".wav", context.cacheDir)
                         try {
                             val startMs = SystemClock.elapsedRealtime()
@@ -457,31 +504,49 @@ internal class OfflineAudio(
                             }
                             val steps = buffer.playbackSteps(context, rate, remaining, !started || recovering, thermal)
                             val compress = started && !recovering && buffer.compressionFits(rate, remaining, thermal)
+                            var streamed = false
+                            var chunkStart = startMs
+                            var finalChunk = false
+                            val onChunk: (suspend (File, SynthesizedAudio) -> Unit)? =
+                                if (!buffer.needsChunks(rate, remaining, !started || recovering)) null
+                                else ({ chunkFile: File, chunk: SynthesizedAudio ->
+                                    var accepted = false
+                                    try {
+                                        withContext(Dispatchers.Main.immediate) {
+                                            if (player !== engine) throw CancellationException("Playback replaced")
+                                            check(!finalChunk && chunk.durationMs > 0)
+                                            val now = SystemClock.elapsedRealtime()
+                                            buffer.generated(chunk.durationMs, now - chunkStart, now, steps = steps)
+                                            chunkStart = now
+                                            streamed = true
+                                            finalChunk = chunk.isFinal
+                                            enqueue(pass, chunkFile, chunk)
+                                            accepted = true
+                                        }
+                                    } finally {
+                                        if (!accepted) chunkFile.delete()
+                                    }
+                                })
                             val audio = synthesize?.invoke(context, voice, pass.speech.text, file, steps, compress, pass.pauseAfterMs)
                                 ?: OfflineSynth.write(context, voice, pass.speech.text, file, steps, compress,
-                                    pass.pauseAfterMs, pass.styleContext ?: previousSpeech.takeIf { libra && pass.translation != null })
+                                    pass.pauseAfterMs, pass.styleContext ?: previousSpeech.takeIf { libra && pass.translation != null },
+                                    onChunk = onChunk)
                             previousSpeech = if (libra) pass.speech.text.takeLast(300) else null
                             ensureActive()
                             val finishedMs = SystemClock.elapsedRealtime()
                             if (!audio.cacheHit || startMs - preparationStarted >= 200) {
                                 translatedReserve?.prepared(finishedMs - preparationStarted)
                             }
-                            buffer.generated(audio.durationMs, finishedMs - startMs, finishedMs, audio.cacheHit, steps)
                             metrics.generated(audio, finishedMs - startMs, steps)
-                            clips[id] = Clip(id, pass, file, audio)
-                            queuedMs += audio.durationMs
-                            if (engine.playbackState == Player.STATE_ENDED && !recovering) {
-                                finishPass()
-                                recovering = true
-                                engine.pause()
+                            if (!streamed) {
+                                buffer.generated(audio.durationMs, finishedMs - startMs, finishedMs, audio.cacheHit, steps)
+                                enqueue(pass, file, audio)
+                                handedOff = true
+                            } else {
+                                check(finalChunk) { "Libra tidak mengirim potongan akhir." }
                             }
-                            if (recovering && recoveryStart == null) recoveryStart = id
-                            val item = MediaItem.Builder().setMediaId(id).setUri(android.net.Uri.fromFile(file))
-                            if (audio.opus) item.setMimeType("audio/ogg")
-                            engine.addMediaItem(item.build())
-                            prepareWhenBuffered()
                         } finally {
-                            if (clips[id]?.file != file) file.delete()
+                            if (!handedOff) file.delete()
                         }
                     }
                     sourceDone = true

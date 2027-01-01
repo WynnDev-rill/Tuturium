@@ -35,6 +35,9 @@ if(NOT AUDIOCPP_SOURCE_DIR OR NOT EXISTS "${AUDIOCPP_SOURCE_DIR}/include/audiocp
     message(FATAL_ERROR "The pinned audio.cpp source checkout is required")
 endif()
 add_subdirectory("${AUDIOCPP_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/audio-cpp" EXCLUDE_FROM_ALL)
+if(ENGINE_ENABLE_VULKAN)
+    target_include_directories(ggml-vulkan BEFORE PRIVATE "${Vulkan_INCLUDE_DIR}" "${TUTURIUM_SPIRV_HEADERS}")
+endif()
 add_library(tuturium_libra SHARED libra_jni.cpp)
 target_compile_features(tuturium_libra PRIVATE cxx_std_17)
 target_link_libraries(tuturium_libra PRIVATE audiocpp_static log dl)
@@ -44,3 +47,7 @@ target_link_options(tuturium_libra PRIVATE
     "-Wl,-z,max-page-size=16384")
 # Android Java native symbols are explicit; nothing else may interpose in the
 # already-loaded llama.cpp backend.
+if(ENGINE_ENABLE_VULKAN)
+    target_sources(tuturium_libra PRIVATE vulkan_compat.cpp)
+    target_link_options(tuturium_libra PRIVATE "-Wl,--wrap=vkGetPhysicalDeviceFeatures2")
+endif()

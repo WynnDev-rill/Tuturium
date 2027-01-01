@@ -58,6 +58,8 @@ struct Runtime {
     audiocpp_session * session = nullptr;
     std::string backend;
     int threads;
+    std::atomic<bool> stopped{false};
+    bool streaming = true;
     std::mutex run_mutex;  // one warm inference session, no concurrent generation
     std::mutex session_mutex; // protects lifetime for asynchronous cancellation
 
@@ -71,12 +73,24 @@ struct Runtime {
         std::lock_guard<std::mutex> lock(session_mutex);
         if (!session) {
             audiocpp_backend_config config{backend.c_str(), 0, threads};
-            check_status(audiocpp_session_create(model, "tts", "offline", &config, nullptr, &session),
-                         "Create Libra session");
+            if (streaming && audiocpp_session_create(model, "tts", "streaming", &config, nullptr, &session) != AUDIOCPP_OK) {
+                streaming = false; // Old GGUFs can carry an offline-only spec.
+            }
+            if (!streaming) {
+                check_status(audiocpp_session_create(model, "tts", "offline", &config, nullptr, &session),
+                             "Create Libra session");
+            }
+            if (backend == "vulkan") {
+                const char * actual = nullptr;
+                check_status(audiocpp_session_backend(session, &actual, nullptr, nullptr, nullptr),
+                             "Read Libra backend");
+                if (!actual || backend != actual) throw std::runtime_error("Libra Vulkan unavailable");
+            }
         }
     }
     void cancel() {
         std::lock_guard<std::mutex> lock(session_mutex);
+        stopped = true;
         if (session) audiocpp_cancel_session(session);
     }
     void discard_session() {
@@ -96,6 +110,45 @@ std::shared_ptr<Runtime> get_runtime(jlong handle) {
     if (it == handles.end()) throw std::runtime_error("Libra session is closed");
     return it->second;
 }
+
+jfloatArray float_pcm(JNIEnv * env, const audiocpp_result * result, size_t & total) {
+    const float * samples = nullptr;
+    size_t frames = 0;
+    int rate = 0, channels = 0;
+    check_status(audiocpp_result_audio(result, &samples, &frames, &rate, &channels), "Read Libra PCM");
+    if (!samples || frames == 0 || frames > 24000u * 600u - total || rate != 24000 || channels != 1)
+        throw std::runtime_error("Invalid Libra PCM");
+    for (size_t i = 0; i < frames; ++i) {
+        if (!std::isfinite(samples[i])) throw std::runtime_error("Libra produced non-finite PCM");
+    }
+    total += frames;
+    auto pcm = env->NewFloatArray(static_cast<jsize>(frames));
+    if (!pcm) throw std::bad_alloc();
+    env->SetFloatArrayRegion(pcm, 0, static_cast<jsize>(frames), samples);
+    if (env->ExceptionCheck()) throw std::runtime_error("Libra PCM transfer failed");
+    return pcm;
+}
+
+// The pinned C++ C-API guard catches sink exceptions and resets the codec on abort.
+// audiocpp_cancel_session alone only interrupts offline-mode requests.
+struct Sink {
+    JNIEnv * env;
+    jobject receiver;
+    jmethodID accept;
+    Runtime & runtime;
+    size_t frames = 0;
+    static void publish(const audiocpp_event * event, void * opaque) {
+        auto & self = *static_cast<Sink *>(opaque);
+        if (self.runtime.stopped) throw std::runtime_error("Libra stopped");
+        auto block = float_pcm(self.env, audiocpp_event_as_result(event), self.frames);
+        auto more = self.env->CallBooleanMethod(self.receiver, self.accept, block);
+        self.env->DeleteLocalRef(block);
+        if (self.env->ExceptionCheck() || !more) {
+            self.runtime.stopped = true;
+            throw std::runtime_error("Libra callback stopped");
+        }
+    }
+};
 
 } // namespace
 
@@ -128,12 +181,13 @@ Java_id_tuturium_app_LibraNative_createNative(JNIEnv * env, jobject, jstring mod
     }
 }
 
-extern "C" JNIEXPORT jshortArray JNICALL
+extern "C" JNIEXPORT jfloatArray JNICALL
 Java_id_tuturium_app_LibraNative_synthesizeNative(JNIEnv * env, jobject, jlong handle, jstring input,
-                                                  jstring voice, jstring style, jint seed) {
+                                                  jstring voice, jstring style, jint seed, jobject receiver) {
     try {
         auto runtime = get_runtime(handle);
         std::lock_guard<std::mutex> run_lock(runtime->run_mutex);
+        runtime->stopped = false;
         const auto text = utf8(env, input);
         const auto voice_id = utf8(env, voice);
         const auto style_id = utf8(env, style);
@@ -151,38 +205,49 @@ Java_id_tuturium_app_LibraNative_synthesizeNative(JNIEnv * env, jobject, jlong h
         check_status(audiocpp_request_set_option(request.get(), "seed", seed_text.c_str()), "Set Libra seed");
 
         audiocpp_result * raw = nullptr;
-        const auto status = audiocpp_session_run(runtime->session, request.get(), &raw);
-        std::unique_ptr<audiocpp_result, ResultDeleter> result(raw);
-        if (status != AUDIOCPP_OK) {
-            // Cancellation contract: discard the stopped session; keep the loaded model.
-            if (status == AUDIOCPP_ERR_CANCELLED) {
-                runtime->discard_session();
-                throw std::runtime_error("Libra synthesis cancelled");
+        if (receiver && !runtime->streaming) throw std::runtime_error("Libra streaming not available");
+        if (runtime->streaming) {
+            jmethodID accept = nullptr;
+            if (receiver) {
+                auto cls = env->GetObjectClass(receiver);
+                if (!cls) return nullptr;
+                accept = env->GetMethodID(cls, "accept", "([F)Z");
+                env->DeleteLocalRef(cls);
+                if (!accept) return nullptr;
             }
-            // Other engine errors also invalidate its cached decode state.
-            const char * err = audiocpp_last_error();
-            auto message = std::string("Libra synthesis: ") + (err ? err : "unknown audio runtime error");
-            runtime->discard_session();
-            throw std::runtime_error(message);
+            Sink sink{env, receiver, accept, *runtime};
+            // Full clips use the offline codec block size. Playback starts with one
+            // frame and grows progressively, with identical weights and sampler.
+            check_status(audiocpp_request_set_option(request.get(), "stream_chunk_policy", receiver ? "grow" : "fixed"), "Chunk policy");
+            check_status(audiocpp_request_set_option(request.get(), "stream_frames_per_event", receiver ? "12" : "48"), "Chunk size");
+            check_status(audiocpp_stream_set_event_callback(runtime->session, receiver ? Sink::publish : nullptr, &sink),
+                         "Attach Libra sink");
+            const auto status = audiocpp_stream_start(runtime->session, request.get());
+            // Detach before returning, even when Java threw or cancelled.
+            const auto detached = audiocpp_stream_set_event_callback(runtime->session, nullptr, nullptr);
+            if (status != AUDIOCPP_OK || detached != AUDIOCPP_OK) {
+                if (runtime->stopped && detached == AUDIOCPP_OK) return nullptr;
+                runtime->streaming = false;
+                runtime->discard_session();
+                throw std::runtime_error("Libra stream failed");
+            }
+            if (receiver) {
+                check_status(audiocpp_stream_reset(runtime->session), "Reset Libra stream");
+                if (!sink.frames) throw std::runtime_error("Empty Libra stream");
+                return nullptr;
+            }
+            check_status(audiocpp_stream_finish(runtime->session, &raw), "Finish Libra stream");
+        } else {
+            const auto status = audiocpp_session_run(runtime->session, request.get(), &raw);
+            if (status != AUDIOCPP_OK) {
+                audiocpp_result_free(raw);
+                runtime->discard_session();
+                check_status(status, "Libra synthesis");
+            }
         }
-        const float * samples = nullptr;
-        size_t frames = 0;
-        int rate = 0, channels = 0;
-        check_status(audiocpp_result_audio(result.get(), &samples, &frames, &rate, &channels),
-                    "Read Libra PCM");
-        if (!samples || frames == 0 || frames > 24000u * 600u || rate != 24000 || channels != 1) {
-            throw std::runtime_error("Invalid Libra audio output (expected mono PCM at 24000 Hz)");
-        }
-        std::vector<jshort> pcm(frames);
-        for (size_t i = 0; i < frames; ++i) {
-            float x = samples[i];
-            if (!std::isfinite(x)) throw std::runtime_error("Libra produced non-finite PCM");
-            pcm[i] = static_cast<jshort>(std::lrint(std::clamp(x, -1.f, 32767.f / 32768.f) * 32768.f));
-        }
-        auto output = env->NewShortArray(static_cast<jsize>(frames));
-        if (!output) return nullptr;
-        env->SetShortArrayRegion(output, 0, static_cast<jsize>(frames), pcm.data());
-        return output;
+        std::unique_ptr<audiocpp_result, ResultDeleter> result(raw);
+        size_t total = 0;
+        return float_pcm(env, result.get(), total);
     } catch (const std::exception & e) {
         throw_io(env, e.what());
         return nullptr;

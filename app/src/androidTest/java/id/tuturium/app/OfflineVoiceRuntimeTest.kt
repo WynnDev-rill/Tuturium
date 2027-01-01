@@ -47,6 +47,52 @@ class OfflineVoiceRuntimeTest {
         Unit
     }
 
+    @Test(timeout = 1_800_000L)
+    fun libraThreeTimesReportsEachPassOnceAcrossStreamingBoundaries() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("libraPlaybackSmoke") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val model = OfflineCatalog.model(OfflineCatalog.LIBRA)
+        OfflineModelStore.install(context, model) {}
+        val passes = listOf(
+            "Di halaman perpustakaan, seorang anak duduk sambil membuka sebuah buku tentang kepulauan Indonesia. " +
+                "Ia membalik halaman demi halaman, memperhatikan peta, lalu menceritakan petualangan itu kepada temannya.",
+            "Ketika hujan reda, mereka berdua pulang melewati jalan setapak di dekat sungai."
+        ).mapIndexed { index, text -> OfflinePass(index, PreparedSpeech(text, IntArray(text.length) { it })) }
+        withContext(Dispatchers.Main) {
+            val player = OfflineAudio(context)
+            val started = mutableListOf<Int>()
+            val completed = mutableListOf<Int>()
+            val ranges = mutableMapOf<Int, Int>()
+            val done = CompletableDeferred<Unit>()
+            var interruptions = 0
+            try {
+                player.play(this, model.voices.first(), passes.asSequence(), 3f, 1f,
+                    onPass = { started += it.index },
+                    onSpoken = { pass, duration ->
+                        assertTrue(duration > 0L)
+                        completed += pass.index
+                    },
+                    onRange = { range ->
+                        val index = started.last()
+                        assertTrue(range.first >= (ranges[index] ?: 0))
+                        assertTrue(range.last < passes[index].speech.text.length)
+                        ranges[index] = range.first
+                    },
+                    onRendering = { if (!it && started.isNotEmpty()) interruptions++ },
+                    onDone = { done.complete(Unit) },
+                    onError = { done.completeExceptionally(it) })
+                withTimeout(1_600_000L) { done.await() }
+                assertEquals(passes.indices.toList(), started)
+                assertEquals(started, completed)
+                assertEquals(started.toSet(), ranges.keys)
+                android.util.Log.i("TuturiumVoiceBenchmark", "libra_speed=3 stalls=$interruptions")
+                Unit
+            } finally {
+                player.stop()
+            }
+        }
+    }
+
     private fun expectedWordCues(text: String): List<IntRange> =
         Regex("""[\p{L}\p{N}\p{M}]+(?:[-'’][\p{L}\p{N}\p{M}]+)*""")
             .findAll(text).map { it.range }.toList()

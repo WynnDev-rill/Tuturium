@@ -20,3 +20,9 @@ Pengujian yang diperlukan pada POCO F6:
 5. Uji pergantian suara/gaya, kembali ke posisi sebelumnya, hentikan pemutaran saat sintesis aktif, hapus model, unduh ulang, dan mode pesawat setelah paket lengkap.
 
 Referensi: [model asli dan benchmark](https://huggingface.co/Ekam/Libra-TTS), [runtime C ABI](https://github.com/0xShug0/audio.cpp/blob/main/docs/c_api.md).
+
+## 1.3.64
+
+ARM64 builds request Vulkan by default. Check the build log for "compiled Vulkan + CPU" and the device log for "vulkan=true". The existing BF16 GGUF carries the streaming spec. A failed GPU initialization or inference before any published samples can retry on CPU. After partial publication, playback reports the error rather than duplicating a spoken prefix. Streaming uses growing blocks when the queue is short, otherwise fixed blocks. Cached audio is replayed as one clip. Word times during incremental playback are estimates.
+
+Run the optional Android integration test with -Pandroid.testInstrumentationRunnerArguments.libraPlaybackSmoke=true and connectedDebugAndroidTest. The short test checks ordering, not sustained performance. For sustained tests stop playback after each run and capture adb logcat -d -s TuturiumLibra:I. Divide warm_source_ms by warm_synth_ms excluding cache hits. Compare against the requested speed together with startup_ms, stalls_over_200ms, stall_ms and thermal_peak.

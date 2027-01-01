@@ -6,6 +6,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ContinuousReadingTest {
+    @Test fun libraStartsSoonerWithHeadroomAndStreamsOnlyWhenUseful() {
+        val buffer = SupertonicBuffer(libra = true)
+        buffer.generated(5_000, 700, 0, steps = 7)
+        assertTrue(buffer.ready(3f, 4_500, 3, false, 2_000))
+        assertFalse(buffer.ready(3f, 4_499, 3, false, 2_000))
+        assertTrue(buffer.needsChunks(3f, 23_999, false))
+        assertFalse(buffer.needsChunks(3f, 24_000, false))
+        assertTrue(buffer.needsChunks(3f, 24_000, true))
+        assertFalse(SupertonicBuffer().needsChunks(3f, 0, true))
+    }
+
+    @Test fun libraRaisesRecoveryReserveAfterRepeatedStallsWithinThermalCap() {
+        val buffer = SupertonicBuffer(libra = true)
+        buffer.generated(5_000, 2_500, 0, steps = 7)
+        buffer.underrun()
+        assertTrue(buffer.recoveryReady(3f, 48_000, 2, false))
+        buffer.underrun()
+        assertFalse(buffer.recoveryReady(3f, 48_000, 2, false))
+        repeat(8) { buffer.underrun() }
+        assertTrue(buffer.recoveryReady(3f, 72_000, 2, false))
+        assertTrue(buffer.recoveryReady(3f, 1_000, 1, true))
+        assertFalse(buffer.recoveryReady(3f, 0, 0, true))
+    }
+
     @Test fun libraBuildsLongerReserveAtThreeTimesWithoutChangingSpeedOrQuality() {
         val buffer = SupertonicBuffer(libra = true)
         buffer.generated(5_000, 3_000, 0, steps = 7)

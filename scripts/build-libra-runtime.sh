@@ -18,6 +18,9 @@ CMAKE_BIN=${TUTURIUM_CMAKE:-"$SDK/cmake/3.22.1/bin/cmake"}
 NINJA_BIN=${TUTURIUM_NINJA:-"$SDK/cmake/3.22.1/bin/ninja"}
 [[ -x "$CMAKE_BIN" ]] || CMAKE_BIN=$(command -v cmake)
 [[ -x "$NINJA_BIN" ]] || NINJA_BIN=$(command -v ninja)
+export PATH="$(dirname "$NINJA_BIN"):$(dirname "$CMAKE_BIN"):$PATH"
+# Host shader generation is an ExternalProject and discovers Ninja via PATH.
+export PATH="$(dirname "$NINJA_BIN"):$PATH"
 [[ -f "$NDK/build/cmake/android.toolchain.cmake" ]] || { echo "Install Android NDK 27.2.12479018" >&2; exit 1; }
 
 mkdir -p "$CACHE" "$OUT" "$NOTICE"
@@ -45,7 +48,18 @@ build_runtime() {
     local abi=$1 gpu=$2 build="$CACHE/build-$1-$2"
     local options=()
     if [[ "$gpu" == ON ]]; then
-        options+=("-DVulkan_GLSLC_EXECUTABLE=$GLSLC")
+        # The Android NDK only includes the C headers, ggml also needs Vulkan-Hpp.
+        local headers="$CACHE/Vulkan-Headers-1.4.321"
+        local archive="$CACHE/vulkan-headers-1.4.321.tgz"
+        local sha=7c1874f9186d9e7d5245e279cdccaa77a66ed8f52871b428630aeb771dc7623c
+        if [[ ! -f "$archive" || "$(sha256sum "$archive" | cut -d' ' -f1)" != "$sha" ]]; then
+            curl -fsSL --retry 3 https://codeload.github.com/KhronosGroup/Vulkan-Headers/tar.gz/refs/tags/v1.4.321 -o "$archive" || return 1
+        fi
+        echo "$sha  $archive" | sha256sum -c - || return 1
+        mkdir -p "$headers" || return 1
+        tar -xzf "$archive" --strip-components=1 -C "$headers" || return 1
+        options+=("-DVulkan_GLSLC_EXECUTABLE=$GLSLC" "-DVulkan_INCLUDE_DIR=$headers/include"
+                  "-DTUTURIUM_SPIRV_HEADERS=$NDK/sources/third_party/shaderc/third_party/spirv-tools/external/spirv-headers/include")
     fi
     "$CMAKE_BIN" -S "$ROOT/app/src/main/libra-native" -B "$build" -G Ninja \
       "-DCMAKE_MAKE_PROGRAM=$NINJA_BIN" \
@@ -66,11 +80,11 @@ build_runtime() {
     cp "$build/libtuturium_libra.so" "$OUT/$abi/libtuturium_libra.so"
 }
 
-# Vulkan is opt-in on arm64 when the NDK has a shader compiler. CPU remains
+# Vulkan is enabled by default on arm64 when the NDK has a shader compiler. CPU remains
 # a deterministic fallback; release logs explicitly record the backend compiled.
 GLSLC=$(find "$NDK/shader-tools" -name glslc -type f -perm -u+x -print -quit 2>/dev/null || true)
 for ABI in ${TUTURIUM_LIBRA_ABIS:-arm64-v8a x86_64}; do
-    if [[ "$ABI" == arm64-v8a && "${TUTURIUM_LIBRA_GPU:-0}" == 1 && -n "$GLSLC" ]]; then
+    if [[ "$ABI" == arm64-v8a && "${TUTURIUM_LIBRA_GPU:-1}" == 1 && -n "$GLSLC" ]]; then
         if build_runtime "$ABI" ON; then
             echo "Libra $ABI: compiled Vulkan + CPU."
             continue

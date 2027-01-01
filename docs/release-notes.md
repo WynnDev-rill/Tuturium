@@ -1,3 +1,10 @@
+## Tuturium 1.3.64
+
+- Libra mencoba Vulkan di ARM64 dengan jalur CPU cadangan. Bobot BF16, delapan suara, dan pilihan gaya dipertahankan.
+- Saat cadangan rendah, pemutar menerima potongan audio lebih awal. Cadangan awal dan pengisian ulang mengikuti kecepatan sintesis dan jumlah gangguan.
+- Anggaran thread mengikuti suhu dan penghemat baterai saat sesi dibuka. Persiapan awal mengikuti laju baca. Pemenggalan teks dan pengolahan PCM khusus Libra mengurangi konversi dan menghindari kompresi saat sintesis.
+- Kecepatan 3× tetap bergantung pada kemampuan perangkat menghasilkan audio selama pemutaran.
+
 ## Tuturium 1.3.60
 
 - Memperbaiki kegagalan Libra ketika pustaka C++ dinamis tidak disertakan di APK. Runtime sekarang menggunakan pustaka C++ statis terisolasi. Paket model BF16 dan pengaturan yang sudah diunduh tetap digunakan.

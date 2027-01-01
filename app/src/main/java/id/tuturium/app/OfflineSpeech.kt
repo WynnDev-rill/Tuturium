@@ -4,6 +4,7 @@ import android.content.Context
 import com.k2fsa.sherpa.onnx.*
 import kotlinx.coroutines.*
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -12,6 +13,9 @@ internal object OfflineSynth {
     private val dispatcher = Dispatchers.IO.limitedParallelism(1)
     private var sherpa: OfflineTts? = null
     private var libraHandle = 0L
+    private var usingVulkan = false
+    private var vulkanFailed = false
+    private var streamFailed = false
     private var libraStyleClassifier: LibraStyleClassifier? = null
 
     private fun releaseLibra() {
@@ -29,9 +33,74 @@ internal object OfflineSynth {
         sherpa?.release()
         sherpa = null
         val weights = File(OfflineModelStore.directory(context, model), model.files.first().name)
-        libraHandle = LibraNative.create(weights.absolutePath, libraThreadCount(Runtime.getRuntime().availableProcessors()), "cpu")
+        val power = context.getSystemService(android.os.PowerManager::class.java)
+        val thermal = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else 0
+        val threads = libraThreadCount(Runtime.getRuntime().availableProcessors(), thermal, power.isPowerSaveMode)
+        usingVulkan = android.os.Build.VERSION.SDK_INT >= 28 && !vulkanFailed && !power.isPowerSaveMode && thermal < 2 &&
+            android.os.Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a" &&
+            context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_VERSION)
+        if (usingVulkan) {
+            try {
+                libraHandle = LibraNative.create(weights.absolutePath, threads, "vulkan")
+            } catch (e: IOException) {
+                disableVulkan()
+            }
+        }
+        if (!usingVulkan) libraHandle = LibraNative.create(weights.absolutePath, threads, "cpu")
+        android.util.Log.i("TuturiumLibra", "vulkan=$usingVulkan threads=$threads thermal=$thermal")
         check(libraHandle != 0L) { "Gagal memuat Libra TTS." }
         return libraHandle
+    }
+
+    private fun disableVulkan() {
+        vulkanFailed = true
+        usingVulkan = false
+        releaseLibra()
+        android.util.Log.w("TuturiumLibra", "Vulkan tidak tersedia, kembali ke CPU BF16")
+    }
+
+    private fun generateLibra(
+        context: Context, voice: OfflineVoice, style: String?, text: String, target: File, pauseAfterMs: Int,
+        onChunk: (suspend (File, SynthesizedAudio) -> Unit)?, job: Job
+    ): SynthesizedAudio = LibraPcm(target, text, onChunk) { job.ensureActive() }.use { writer ->
+        val speaker = OfflineCatalog.libraVoices[voice.speaker]
+        val ranges = libraRanges(text)
+        for ((index, range) in ranges.withIndex()) {
+            val raw = text.substring(range)
+            val last = index == ranges.lastIndex
+            val pause = if (last) pauseAfterMs else clausePause(raw)
+            while (true) {
+                job.ensureActive()
+                val handle = libraModel(context)
+                job.ensureActive()
+                val part = writer.Range(range, pause, last)
+                val streaming = onChunk != null && !streamFailed
+                try {
+                    if (streaming) {
+                        LibraNative.stream(handle, raw, speaker, style, 0) { chunk ->
+                            if (job.isActive) part.accept(chunk)
+                            job.isActive
+                        }
+                    } else {
+                        part.accept(LibraNative.synthesizeFloat(handle, raw, speaker, style, 0))
+                    }
+                } catch (failure: IOException) {
+                    job.ensureActive()
+                    if (usingVulkan) disableVulkan()
+                    else if (streaming) {
+                        streamFailed = true
+                        android.util.Log.w("TuturiumLibra", "Streaming tidak tersedia, gunakan klip BF16")
+                    } else throw failure
+                    // Replaying an audible prefix would duplicate words. Only
+                    // restart an inference if none of its samples left the writer.
+                    if (part.published) throw failure
+                    continue
+                }
+                part.flush(true)
+                break
+            }
+        }
+        writer.finish()
     }
 
     private fun style(context: Context, text: String, surrounding: String?): String? {
@@ -149,7 +218,14 @@ internal object OfflineSynth {
         withWarmModel(context, voice) { accelerated ->
             val buffer = SupertonicBuffer(accelerated, libra = voice.model == OfflineCatalog.LIBRA)
             val pipeline = NarrationPipeline(document, options)
-            for (i in index until minOf(index + 2, document.passes.size)) {
+            val libra = voice.model == OfflineCatalog.LIBRA
+            val limit = if (libra) (playbackRate * 2).toInt().coerceIn(2, 6) else 2
+            var preparedMs = 0L
+            for (i in index until minOf(index + limit, document.passes.size)) {
+                if (libra && preparedMs >= 5_000L * playbackRate) break
+                if (libra && android.os.Build.VERSION.SDK_INT >= 29 &&
+                    context.getSystemService(android.os.PowerManager::class.java).currentThermalStatus >=
+                    android.os.PowerManager.THERMAL_STATUS_MODERATE) break
                 ensureActive()
                 val prepared = pipeline.prepare(i)
                 val start = prepared.startAt(if (i == index) offset else 0)
@@ -159,8 +235,15 @@ internal object OfflineSynth {
                 val temp = File.createTempFile("prefetch-", ".wav", context.cacheDir)
                 try {
                     val steps = buffer.playbackSteps(context, playbackRate, 0, filling = true, thermal = 0)
-                    write(context, voice, text, temp, steps, pauseAfterMs = document.pauseAfter(i, options).totalMs,
-                        surrounding = if (voice.model == OfflineCatalog.LIBRA) libraContextForPass(document, i) else null)
+                    suspend fun prepare() = write(context, voice, text, temp, steps,
+                        pauseAfterMs = document.pauseAfter(i, options).totalMs,
+                        surrounding = if (libra) libraContextForPass(document, i) else null)
+                    // Finish one already-started short decode so Play can take it from cache.
+                    val audio = if (libra && i == index && text.length <= 100) {
+                        ensureActive()
+                        withContext(NonCancellable) { prepare() }
+                    } else prepare()
+                    preparedMs += audio.durationMs
                 } finally {
                     temp.delete()
                 }
@@ -169,7 +252,8 @@ internal object OfflineSynth {
     }
 
     suspend fun write(context: Context, voice: OfflineVoice, text: String, target: File,
-        steps: Int = 8, compressCache: Boolean = false, pauseAfterMs: Int = 0, surrounding: String? = null): SynthesizedAudio =
+        steps: Int = 8, compressCache: Boolean = false, pauseAfterMs: Int = 0, surrounding: String? = null,
+        onChunk: (suspend (File, SynthesizedAudio) -> Unit)? = null): SynthesizedAudio =
         withContext(dispatcher) {
             releaseJob?.cancel()
             try {
@@ -186,7 +270,14 @@ internal object OfflineSynth {
                     return "$graph/${voice.id}/id/$quality/gain-v2/flow-v3-word-cues/$pauseAfterMs"
                 }
                 if (libra) {
-                    cache.restore(text, key(steps, false), target)?.let { return@withContext it }
+                    val config = key(steps, false)
+                    cache.restore(text, config, target)?.let { return@withContext it }
+                    val audio = generateLibra(context, voice, style, text, target, pauseAfterMs,
+                        onChunk, currentCoroutineContext().job)
+                    ensureActive()
+                    // Store PCM directly. Avoid Opus encoding on the serial inference worker.
+                    cache.save(text, config, target, audio)
+                    return@withContext audio
                 } else {
                     val accelerated = vectorOverride != null
                     val candidates = if (VoicePerformance.quality(context) == VoiceQuality.AUTO)
@@ -217,11 +308,7 @@ internal object OfflineSynth {
                     for ((index, range) in ranges.withIndex()) {
                         ensureActive()
                         val raw = text.substring(range)
-                        val pcm = if (libra) {
-                            val samples = LibraNative.synthesize(libraModel(context), raw,
-                                OfflineCatalog.libraVoices[voice.speaker], style, 0)
-                            GeneratedAudio(FloatArray(samples.size) { samples[it] / 32768f }, LibraNative.SAMPLE_RATE)
-                        } else cpu(raw)
+                        val pcm = cpu(raw)
                         ensureActive()
                         check(pcm.samples.isNotEmpty() && pcm.sampleRate > 0)
                         if (rate == 0) rate = pcm.sampleRate
@@ -263,8 +350,8 @@ internal object OfflineSynth {
                 SynthesizedAudio(cues, bytes * 500L / rate).also {
                     ensureActive()
                     val elapsed = android.os.SystemClock.elapsedRealtime() - started
-                    if (!libra) VoicePerformance.record(context, false, steps, it.durationMs, elapsed.coerceAtLeast(1))
-                    val config = key(steps, !libra && vectorOverride != null)
+                    VoicePerformance.record(context, false, steps, it.durationMs, elapsed.coerceAtLeast(1))
+                    val config = key(steps, vectorOverride != null)
                     if (!compressCache || it.durationMs !in 2_000L..30_000L ||
                         !saveOpus(context, cache, config, text, target, rate, it) { ensureActive() }) {
                         cache.save(text, config, target, it)
@@ -300,8 +387,6 @@ internal object OfflineSynth {
 
 }
 
-// Four workers on a typical F6 leave LITTLE cores available for playback and UI.
-internal fun libraThreadCount(available: Int): Int = available.coerceIn(1, 4)
 
 internal fun libraContextForPass(document: ReadingDocument, index: Int): String? {
     val current = document.passes.getOrNull(index) ?: return null
@@ -316,7 +401,7 @@ internal fun synthesisThreadCount(available: Int): Int = when {
     else -> 3
 }
 
-internal data class SynthesizedAudio(val cues: List<AudioCue>, val durationMs: Long, val cacheHit: Boolean = false, val opus: Boolean = false)
+internal data class SynthesizedAudio(val cues: List<AudioCue>, val durationMs: Long, val cacheHit: Boolean = false, val opus: Boolean = false, val isFinal: Boolean = true)
 
 internal data class AudioCue(val startMs: Long, val range: IntRange)
 
