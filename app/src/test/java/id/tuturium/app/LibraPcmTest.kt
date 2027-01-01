@@ -8,6 +8,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LibraPcmTest {
+    @Test fun workerPipeRequiresCompletionAfterLastEvent() {
+        val payload = ByteArrayOutputStream()
+        val output = java.io.DataOutputStream(payload)
+        val samples = floatArrayOf(.125f, -.8f, 0f)
+        LibraPipe().send(output, samples)
+        val partial = payload.toByteArray()
+        output.writeInt(0)
+        val received = mutableListOf<FloatArray>()
+        LibraPipe().receive(java.io.DataInputStream(payload.toByteArray().inputStream())) { received.add(it) }
+        assertArrayEquals(samples, received.single(), 0f)
+        for (length in 0..partial.size) {
+            assertThrows(java.io.EOFException::class.java) {
+                LibraPipe().receive(java.io.DataInputStream(partial.copyOf(length).inputStream())) {}
+            }
+        }
+    }
+
     @Test fun threadsFitCpuAndThermalBudget() {
         assertEquals(1, libraThreadCount(1))
         assertEquals(5, libraThreadCount(8))
@@ -41,8 +58,9 @@ class LibraPcmTest {
                 } finally { part.delete() }
             }) {}.use { writer ->
                 val request = writer.Range(source.indices, 125, true)
-                repeat(8) {
+                repeat(8) { batch ->
                     request.accept(FloatArray(24_000) { frame -> if (frame % 2 == 0) .24f else -.23f })
+                    if (batch == 1) assertEquals(1_000L, clips.single().durationMs)
                 }
                 assertTrue(clips.isNotEmpty())
                 assertFalse(clips.any { it.isFinal })

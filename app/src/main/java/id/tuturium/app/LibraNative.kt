@@ -4,7 +4,7 @@ import androidx.annotation.Keep
 import android.util.Log
 import java.io.IOException
 
-/** Local Libra runtime. All generation stays in-process; model weights are downloaded separately. */
+/** Local Libra runtime. Playback runs inside the private Libra worker; model weights are downloaded separately. */
 @Keep
 object LibraNative {
     const val SAMPLE_RATE = 24_000

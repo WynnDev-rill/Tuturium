@@ -159,10 +159,12 @@ Java_id_tuturium_app_LibraNative_createNative(JNIEnv * env, jobject, jstring mod
         auto path = utf8(env, model_path);
         auto backend = utf8(env, selected_backend);
         if (path.empty()) throw std::invalid_argument("Empty Libra model path");
-        if (backend.empty()) backend = "cpu";
+        const bool offline = backend == "cpu-offline";
+        if (offline || backend.empty()) backend = "cpu";
         if (backend != "cpu" && backend != "vulkan" && backend != "best")
             throw std::invalid_argument("Unsupported Libra backend");
         auto runtime = std::make_shared<Runtime>(backend, std::clamp(static_cast<int>(threads), 1, 8));
+        runtime->streaming = !offline;
         check_status(audiocpp_registry_create(nullptr, &runtime->registry), "Create Libra registry");
         audiocpp_model_config config{"libra_tts", nullptr, nullptr, nullptr};
         check_status(audiocpp_model_load(runtime->registry, path.c_str(), &config, nullptr, &runtime->model),

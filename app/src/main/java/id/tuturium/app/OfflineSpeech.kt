@@ -12,57 +12,51 @@ import java.nio.ByteOrder
 internal object OfflineSynth {
     private val dispatcher = Dispatchers.IO.limitedParallelism(1)
     private var sherpa: OfflineTts? = null
-    private var libraHandle = 0L
+    private var connection: LibraConnection? = null
     private var usingVulkan = false
     private var vulkanFailed = false
     private var streamFailed = false
     private var libraStyleClassifier: LibraStyleClassifier? = null
 
     private fun releaseLibra() {
-        if (libraHandle != 0L) {
-            runCatching { LibraNative.destroy(libraHandle) }
-            libraHandle = 0L
-        }
+        connection?.close()
+        connection = null
         libraStyleClassifier = null
     }
 
-    private fun libraModel(context: Context): Long {
-        if (libraHandle != 0L) return libraHandle
+    private fun libraRequest(context: Context, raw: String, speaker: String, style: String?, stream: Boolean): android.os.Bundle {
         val model = OfflineCatalog.model(OfflineCatalog.LIBRA)
-        check(OfflineModelStore.installed(context, model)) { "Unduh Libra TTS terlebih dahulu." }
-        sherpa?.release()
-        sherpa = null
         val weights = File(OfflineModelStore.directory(context, model), model.files.first().name)
         val power = context.getSystemService(android.os.PowerManager::class.java)
         val thermal = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else 0
         val threads = libraThreadCount(Runtime.getRuntime().availableProcessors(), thermal, power.isPowerSaveMode)
-        usingVulkan = android.os.Build.VERSION.SDK_INT >= 28 && !vulkanFailed && !power.isPowerSaveMode && thermal < 2 &&
+        // POCO F6 (peridot): keep the driver off the startup path until device validation.
+        usingVulkan = !android.os.Build.DEVICE.equals("peridot", ignoreCase = true) &&
+            android.os.Build.VERSION.SDK_INT >= 28 && !vulkanFailed && !streamFailed &&
+            !power.isPowerSaveMode && thermal < 2 &&
             android.os.Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a" &&
             context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_VERSION)
-        if (usingVulkan) {
-            try {
-                libraHandle = LibraNative.create(weights.absolutePath, threads, "vulkan")
-            } catch (e: IOException) {
-                disableVulkan()
-            }
+        return android.os.Bundle().apply {
+            putString("path", weights.absolutePath)
+            putInt("threads", threads)
+            putString("backend", when {
+                streamFailed -> "cpu-offline"
+                usingVulkan -> "vulkan"
+                else -> "cpu"
+            })
+            putBoolean("stream", stream && !streamFailed)
+            putString("text", raw)
+            putString("voice", speaker)
+            putString("style", style)
         }
-        if (!usingVulkan) libraHandle = LibraNative.create(weights.absolutePath, threads, "cpu")
-        android.util.Log.i("TuturiumLibra", "vulkan=$usingVulkan threads=$threads thermal=$thermal")
-        check(libraHandle != 0L) { "Gagal memuat Libra TTS." }
-        return libraHandle
-    }
-
-    private fun disableVulkan() {
-        vulkanFailed = true
-        usingVulkan = false
-        releaseLibra()
-        android.util.Log.w("TuturiumLibra", "Vulkan tidak tersedia, kembali ke CPU BF16")
     }
 
     private fun generateLibra(
         context: Context, voice: OfflineVoice, style: String?, text: String, target: File, pauseAfterMs: Int,
         onChunk: (suspend (File, SynthesizedAudio) -> Unit)?, job: Job
     ): SynthesizedAudio = LibraPcm(target, text, onChunk) { job.ensureActive() }.use { writer ->
+        sherpa?.release()
+        sherpa = null
         val speaker = OfflineCatalog.libraVoices[voice.speaker]
         val ranges = libraRanges(text)
         for ((index, range) in ranges.withIndex()) {
@@ -71,26 +65,29 @@ internal object OfflineSynth {
             val pause = if (last) pauseAfterMs else clausePause(raw)
             while (true) {
                 job.ensureActive()
-                val handle = libraModel(context)
-                job.ensureActive()
+                val request = libraRequest(context, raw, speaker, style, onChunk != null)
+                val worker = connection ?: LibraConnection(context.applicationContext).also { connection = it }
                 val part = writer.Range(range, pause, last)
-                val streaming = onChunk != null && !streamFailed
+                val started = android.os.SystemClock.elapsedRealtime()
+                var first = true
                 try {
-                    if (streaming) {
-                        LibraNative.stream(handle, raw, speaker, style, 0) { chunk ->
-                            if (job.isActive) part.accept(chunk)
-                            job.isActive
+                    worker.generate(request) { samples ->
+                        job.ensureActive()
+                        if (first) {
+                            first = false
+                            val elapsed = android.os.SystemClock.elapsedRealtime() - started
+                            android.util.Log.i("TuturiumLibra", "first_pcm_ms=$elapsed")
                         }
-                    } else {
-                        part.accept(LibraNative.synthesizeFloat(handle, raw, speaker, style, 0))
+                        part.accept(samples)
                     }
+                    if (first) throw IOException("Libra tidak menghasilkan audio.")
                 } catch (failure: IOException) {
+                    releaseLibra()
                     job.ensureActive()
-                    if (usingVulkan) disableVulkan()
-                    else if (streaming) {
-                        streamFailed = true
-                        android.util.Log.w("TuturiumLibra", "Streaming tidak tersedia, gunakan klip BF16")
-                    } else throw failure
+                    if (usingVulkan) vulkanFailed = true
+                    else if (!streamFailed) streamFailed = true
+                    else throw IOException("Mesin Libra berhenti saat membuat audio.", failure)
+                    android.util.Log.w("TuturiumLibra", "Beralih ke CPU, offline=$streamFailed", failure)
                     // Replaying an audible prefix would duplicate words. Only
                     // restart an inference if none of its samples left the writer.
                     if (part.published) throw failure

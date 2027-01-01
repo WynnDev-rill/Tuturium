@@ -66,7 +66,14 @@ internal class LibraPcm(
         fun accept(samples: FloatArray) {
             checkActive()
             if (samples.isEmpty()) return
-            if (queued >= (if (published) RATE * 4 else RATE * 8 / 5)) flush(false)
+            // Keep one decoder event for the final pause and word boundary.
+            // Only shorten the opening batch, not every clause in a long pass.
+            val threshold = when {
+                published -> RATE * 4
+                frames == 0 -> RATE * 4 / 5
+                else -> RATE * 8 / 5
+            }
+            if (queued >= threshold) flush(false)
             pending.add(samples)
             queued += samples.size
         }

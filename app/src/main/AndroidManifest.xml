@@ -47,6 +47,7 @@
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
             </intent-filter>
         </activity>
+        <service android:name=".LibraWorker" android:process=":libra" android:exported="false" />
         <service android:name=".ReadingService" android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
         <service android:name=".TranslationDownloadService" android:exported="false"
